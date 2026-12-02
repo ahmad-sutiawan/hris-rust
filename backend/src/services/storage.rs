@@ -26,6 +26,22 @@ pub fn build_s3_client(config: &AppConfig) -> S3Client {
     S3Client::from_conf(s3_config)
 }
 
+pub async fn ensure_bucket_exists(client: &S3Client, config: &AppConfig) {
+    let head = client.head_bucket().bucket(&config.s3_bucket).send().await;
+    if head.is_ok() {
+        return;
+    }
+
+    match client.create_bucket().bucket(&config.s3_bucket).send().await {
+        Ok(_) => tracing::info!("Created S3/MinIO bucket '{}'", config.s3_bucket),
+        Err(e) => tracing::warn!(
+            "Could not auto-create S3 bucket '{}' (may already exist): {}",
+            config.s3_bucket,
+            e
+        ),
+    }
+}
+
 pub async fn upload_object(
     client: &S3Client,
     config: &AppConfig,

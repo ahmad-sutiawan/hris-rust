@@ -25,7 +25,10 @@ use utoipa_swagger_ui::SwaggerUi;
 
 use crate::{
     config::AppConfig,
-    services::{seed::ensure_demo_passwords, storage::build_s3_client},
+    services::{
+        seed::ensure_demo_passwords,
+        storage::{build_s3_client, ensure_bucket_exists},
+    },
     state::AppState,
 };
 
@@ -179,6 +182,7 @@ async fn main() -> anyhow::Result<()> {
     let redis = redis::aio::ConnectionManager::new(redis_client).await?;
 
     let s3 = build_s3_client(&config);
+    ensure_bucket_exists(&s3, &config).await;
 
     let state = AppState {
         db,
