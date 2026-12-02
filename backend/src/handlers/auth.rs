@@ -24,6 +24,7 @@ struct LoginUserRow {
     office_name: String,
     avatar_url: Option<String>,
     is_active: bool,
+    bound_device_id: Option<String>,
 }
 
 #[utoipa::path(
@@ -52,7 +53,7 @@ pub async fn login(
         SELECT
             e.id, e.employee_code, e.email, e.password_hash, e.full_name, e.role,
             e.job_title, d.name AS department_name, o.name AS office_name,
-            e.avatar_url, e.is_active
+            e.avatar_url, e.is_active, e.bound_device_id
         FROM employees e
         JOIN departments d ON d.id = e.department_id
         JOIN office_locations o ON o.id = e.office_location_id
@@ -71,6 +72,33 @@ pub async fn login(
 
     if !verify_password(&payload.password, &user.password_hash) {
         return Err(AppError::Unauthorized("Email/NIK atau password salah".into()));
+    }
+
+    // Device Binding: 1 account locked to 1 physical device ID
+    if let Some(incoming_device) = payload
+        .device_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        match user.bound_device_id.as_deref() {
+            None => {
+                sqlx::query(
+                    "UPDATE employees SET bound_device_id = $1, bound_device_name = $2, updated_at = NOW() WHERE id = $3",
+                )
+                .bind(incoming_device)
+                .bind(payload.device_name.as_deref())
+                .bind(user.id)
+                .execute(&state.db)
+                .await?;
+            }
+            Some(bound) if bound != incoming_device => {
+                return Err(AppError::Forbidden(
+                    "Akun ini terkunci pada perangkat lain (Device Binding). Hubungi HRD untuk reset perangkat.".into(),
+                ));
+            }
+            _ => {}
+        }
     }
 
     issue_auth_tokens(&state, user).await.map(Json)
@@ -116,7 +144,7 @@ pub async fn refresh_token(
         SELECT
             e.id, e.employee_code, e.email, e.password_hash, e.full_name, e.role,
             e.job_title, d.name AS department_name, o.name AS office_name,
-            e.avatar_url, e.is_active
+            e.avatar_url, e.is_active, e.bound_device_id
         FROM employees e
         JOIN departments d ON d.id = e.department_id
         JOIN office_locations o ON o.id = e.office_location_id

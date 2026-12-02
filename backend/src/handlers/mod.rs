@@ -1,6 +1,10 @@
 pub mod attendance;
 pub mod auth;
 pub mod employees;
+pub mod finance;
 pub mod health;
 pub mod leave;
+pub mod manager;
+pub mod operations;
 pub mod profile;
+pub mod time;

@@ -1,3 +1,5 @@
+pub mod enterprise;
+
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
@@ -13,6 +15,9 @@ pub struct LoginRequest {
     /// Email or Employee Code (e.g., employee@hris.local or EMP-003)
     pub identifier: String,
     pub password: String,
+    /// Optional physical device ID for Device Binding
+    pub device_id: Option<String>,
+    pub device_name: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -119,6 +124,8 @@ pub struct AttendanceRecordDto {
     pub clock_out_smile_score: Option<f64>,
     pub status: String,
     pub notes: Option<String>,
+    pub work_duration_minutes: Option<i32>,
+    pub is_offline_sync: Option<bool>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]

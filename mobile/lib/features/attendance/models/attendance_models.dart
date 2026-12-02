@@ -73,6 +73,8 @@ class AttendanceRecord {
   final double? clockOutSmileScore;
   final String status;
   final String? notes;
+  final int? workDurationMinutes;
+  final bool isOfflineSync;
 
   const AttendanceRecord({
     required this.id,
@@ -88,7 +90,17 @@ class AttendanceRecord {
     this.clockOutSmileScore,
     required this.status,
     this.notes,
+    this.workDurationMinutes,
+    this.isOfflineSync = false,
   });
+
+  String get formattedWorkDuration {
+    final mins = workDurationMinutes;
+    if (mins == null) return '-';
+    final h = mins ~/ 60;
+    final m = mins % 60;
+    return '${h}j ${m}m';
+  }
 
   factory AttendanceRecord.fromJson(Map<String, dynamic> json) {
     return AttendanceRecord(
@@ -111,6 +123,8 @@ class AttendanceRecord {
       clockOutSmileScore: (json['clock_out_smile_score'] as num?)?.toDouble(),
       status: json['status'] as String,
       notes: json['notes'] as String?,
+      workDurationMinutes: (json['work_duration_minutes'] as num?)?.toInt(),
+      isOfflineSync: json['is_offline_sync'] as bool? ?? false,
     );
   }
 }

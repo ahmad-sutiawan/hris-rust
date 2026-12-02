@@ -7,6 +7,7 @@ import 'package:intl/intl.dart';
 
 import '../../../core/network/api_client.dart';
 import '../models/attendance_models.dart';
+import '../services/offline_attendance_queue.dart';
 
 class AttendanceRepository {
   final Dio _dio;
@@ -63,7 +64,11 @@ class AttendanceRepository {
     required double longitude,
     required double accuracy,
     required double smileScore,
+    required bool blinkVerified,
+    required bool headTurnVerified,
     required bool isMockLocation,
+    required bool isRootedDevice,
+    String? deviceId,
     String? notes,
   }) async {
     try {
@@ -75,13 +80,17 @@ class AttendanceRepository {
         'longitude': longitude.toString(),
         'accuracy': accuracy.toString(),
         'smile_score': smileScore.toStringAsFixed(4),
+        'blink_verified': blinkVerified.toString(),
+        'head_turn_verified': headTurnVerified.toString(),
         'face_detected': 'true',
         'face_count': '1',
         'is_mock_location': isMockLocation.toString(),
+        'is_rooted_device': isRootedDevice.toString(),
+        if (deviceId != null) 'device_id': deviceId,
         if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
         'face_metadata': jsonEncode({
           'platform': Platform.operatingSystem,
-          'liveness_method': 'mlkit_smile_eyes',
+          'liveness_method': 'mlkit_active_blink_headturn_smile',
           'captured_at': DateTime.now().toIso8601String(),
         }),
         'selfie': await MultipartFile.fromFile(
@@ -92,6 +101,29 @@ class AttendanceRepository {
 
       final resp = await _dio.post(endpoint, data: formData);
       return AttendanceRecord.fromJson(resp.data as Map<String, dynamic>);
+    } on DioException catch (e) {
+      throw ApiException.fromDioError(e);
+    }
+  }
+
+  Future<int> syncOfflineLogs(OfflineAttendanceQueue queue) async {
+    final pending = await queue.getAll();
+    if (pending.isEmpty) return 0;
+
+    try {
+      final resp = await _dio.post(
+        '/api/v1/attendance/sync-offline',
+        data: {'items': pending.map((e) => e.toJson()).toList()},
+      );
+      final data = resp.data as Map<String, dynamic>;
+      final results = (data['results'] as List<dynamic>)
+          .cast<Map<String, dynamic>>();
+      final removeIds = results
+          .where((r) => r['status'] == 'synced' || r['status'] == 'duplicate')
+          .map((r) => r['offline_id'] as String)
+          .toSet();
+      await queue.removeIds(removeIds);
+      return (data['synced_count'] as num).toInt();
     } on DioException catch (e) {
       throw ApiException.fromDioError(e);
     }

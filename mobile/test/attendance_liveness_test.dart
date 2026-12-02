@@ -3,11 +3,11 @@ import 'package:hris_mobile/core/utils/geo_utils.dart';
 import 'package:hris_mobile/features/attendance/services/liveness_evaluator.dart';
 
 void main() {
-  group('LivenessEvaluator (Face + Smile)', () {
+  group('Active LivenessEvaluator (Blink + Head Turn + Smile)', () {
     const evaluator = LivenessEvaluator();
 
     test('fails when no face detected', () {
-      final res = evaluator.evaluate(faceCount: 0, previousStableFrames: 0);
+      final res = evaluator.evaluate(faceCount: 0);
       expect(res.singleFaceDetected, isFalse);
       expect(res.allFaceChecksPassed, isFalse);
     });
@@ -18,34 +18,58 @@ void main() {
         smilingProbability: 0.95,
         leftEyeOpenProbability: 0.9,
         rightEyeOpenProbability: 0.9,
-        previousStableFrames: 0,
+        headEulerAngleY: 18.0,
       );
       expect(res.singleFaceDetected, isFalse);
       expect(res.allFaceChecksPassed, isFalse);
     });
 
-    test('requires smile score >= 0.72 and eyes open', () {
-      final noSmile = evaluator.evaluate(
+    test('verifies blink + smile sequence to prevent static photo spoofing', () {
+      // Frame 1: smiling static photo without blink or head turn -> NOT passed
+      final f1 = evaluator.evaluate(
         faceCount: 1,
-        smilingProbability: 0.30,
-        leftEyeOpenProbability: 0.9,
-        rightEyeOpenProbability: 0.9,
-        previousStableFrames: 0,
+        smilingProbability: 0.90,
+        leftEyeOpenProbability: 0.92,
+        rightEyeOpenProbability: 0.91,
+        headEulerAngleY: 0.0,
       );
-      expect(noSmile.singleFaceDetected, isTrue);
-      expect(noSmile.eyesOpen, isTrue);
-      expect(noSmile.smiling, isFalse);
-      expect(noSmile.allFaceChecksPassed, isFalse);
+      expect(f1.activeChallengePassed, isFalse);
+      expect(f1.allFaceChecksPassed, isFalse);
 
-      final smiling = evaluator.evaluate(
+      // Frame 2: eyes close (blink start)
+      final f2 = evaluator.evaluate(
+        faceCount: 1,
+        smilingProbability: 0.50,
+        leftEyeOpenProbability: 0.10,
+        rightEyeOpenProbability: 0.12,
+        headEulerAngleY: 0.0,
+        previous: f1,
+      );
+      expect(f2.eyesClosedOnce, isTrue);
+
+      // Frame 3: eyes reopen + smile -> blink verified & all checks passed!
+      final f3 = evaluator.evaluate(
         faceCount: 1,
         smilingProbability: 0.85,
-        leftEyeOpenProbability: 0.9,
+        leftEyeOpenProbability: 0.90,
         rightEyeOpenProbability: 0.88,
-        previousStableFrames: 2,
+        headEulerAngleY: 0.0,
+        previous: f2,
       );
-      expect(smiling.allFaceChecksPassed, isTrue);
-      expect(smiling.readyForAutoCapture, isTrue);
+      expect(f3.blinkVerified, isTrue);
+      expect(f3.allFaceChecksPassed, isTrue);
+    });
+
+    test('verifies head turn + smile as alternative active liveness', () {
+      final f1 = evaluator.evaluate(
+        faceCount: 1,
+        smilingProbability: 0.82,
+        leftEyeOpenProbability: 0.9,
+        rightEyeOpenProbability: 0.9,
+        headEulerAngleY: 16.5,
+      );
+      expect(f1.headTurnVerified, isTrue);
+      expect(f1.allFaceChecksPassed, isTrue);
     });
   });
 

@@ -47,6 +47,28 @@ use crate::{
         handlers::attendance::clock_in,
         handlers::attendance::clock_out,
         handlers::attendance::get_history,
+        handlers::attendance::sync_offline,
+        handlers::time::get_monthly_schedules,
+        handlers::time::create_shift_swap,
+        handlers::time::list_my_shift_swaps,
+        handlers::time::create_overtime,
+        handlers::time::list_my_overtime,
+        handlers::finance::verify_payslip_pin,
+        handlers::finance::list_my_payslips,
+        handlers::finance::get_payslip_detail,
+        handlers::finance::submit_reimbursement,
+        handlers::finance::list_my_reimbursements,
+        handlers::finance::submit_loan,
+        handlers::finance::list_my_loans,
+        handlers::operations::create_client_visit,
+        handlers::operations::list_my_client_visits,
+        handlers::operations::list_my_kpis,
+        handlers::operations::update_kpi_progress,
+        handlers::operations::list_announcements,
+        handlers::manager::live_team_monitoring,
+        handlers::manager::list_unified_approvals,
+        handlers::manager::decide_unified_approval,
+        handlers::manager::reset_employee_device,
         handlers::leave::list_leave_types,
         handlers::leave::get_my_balances,
         handlers::leave::submit_leave,
@@ -88,6 +110,27 @@ use crate::{
         models::PersonalProfileDto,
         models::UpdateProfileRequest,
         models::ChangePasswordRequest,
+        models::enterprise::OfflineAttendanceItem,
+        models::enterprise::OfflineSyncRequest,
+        models::enterprise::OfflineSyncResultItem,
+        models::enterprise::OfflineSyncResponse,
+        models::enterprise::ShiftScheduleDayDto,
+        models::enterprise::CreateShiftSwapRequest,
+        models::enterprise::ShiftSwapDto,
+        models::enterprise::CreateOvertimeRequest,
+        models::enterprise::OvertimeRequestDto,
+        models::enterprise::VerifyPinRequest,
+        models::enterprise::PayslipDto,
+        models::enterprise::ReimbursementDto,
+        models::enterprise::CreateLoanRequest,
+        models::enterprise::EmployeeLoanDto,
+        models::enterprise::ClientVisitDto,
+        models::enterprise::KpiTargetDto,
+        models::enterprise::UpdateKpiProgressRequest,
+        models::enterprise::AnnouncementDto,
+        models::enterprise::UnifiedApprovalItemDto,
+        models::enterprise::TeamMemberLiveStatusDto,
+        models::enterprise::TeamMonitoringResponse,
     ))
 )]
 struct ApiDoc;
@@ -144,6 +187,32 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/attendance/clock-in", post(handlers::attendance::clock_in))
         .route("/api/v1/attendance/clock-out", post(handlers::attendance::clock_out))
         .route("/api/v1/attendance/history", get(handlers::attendance::get_history))
+        .route("/api/v1/attendance/sync-offline", post(handlers::attendance::sync_offline))
+        // Time Management (Schedules, Shift Swaps, Overtime)
+        .route("/api/v1/time/schedules", get(handlers::time::get_monthly_schedules))
+        .route("/api/v1/time/shift-swaps", post(handlers::time::create_shift_swap))
+        .route("/api/v1/time/shift-swaps", get(handlers::time::list_my_shift_swaps))
+        .route("/api/v1/time/overtime", post(handlers::time::create_overtime))
+        .route("/api/v1/time/overtime/my", get(handlers::time::list_my_overtime))
+        // Payroll, Reimbursements & Loans
+        .route("/api/v1/payroll/pin/verify", post(handlers::finance::verify_payslip_pin))
+        .route("/api/v1/payroll/payslips", get(handlers::finance::list_my_payslips))
+        .route("/api/v1/payroll/payslips/{id}", get(handlers::finance::get_payslip_detail))
+        .route("/api/v1/finance/reimbursements", post(handlers::finance::submit_reimbursement))
+        .route("/api/v1/finance/reimbursements/my", get(handlers::finance::list_my_reimbursements))
+        .route("/api/v1/finance/loans", post(handlers::finance::submit_loan))
+        .route("/api/v1/finance/loans/my", get(handlers::finance::list_my_loans))
+        // Operations, KPI & Announcements
+        .route("/api/v1/operations/client-visits", post(handlers::operations::create_client_visit))
+        .route("/api/v1/operations/client-visits/my", get(handlers::operations::list_my_client_visits))
+        .route("/api/v1/operations/kpis", get(handlers::operations::list_my_kpis))
+        .route("/api/v1/operations/kpis/{id}", put(handlers::operations::update_kpi_progress))
+        .route("/api/v1/announcements", get(handlers::operations::list_announcements))
+        // Manager Self-Service
+        .route("/api/v1/manager/team-monitoring", get(handlers::manager::live_team_monitoring))
+        .route("/api/v1/manager/approvals", get(handlers::manager::list_unified_approvals))
+        .route("/api/v1/manager/approvals/{kind}/{id}/decision", post(handlers::manager::decide_unified_approval))
+        .route("/api/v1/employees/{id}/reset-device", post(handlers::manager::reset_employee_device))
         // Leave
         .route("/api/v1/leaves/types", get(handlers::leave::list_leave_types))
         .route("/api/v1/leaves/balances", get(handlers::leave::get_my_balances))

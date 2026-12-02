@@ -8,12 +8,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:uuid/uuid.dart';
 
+import '../../../core/network/api_client.dart';
+import '../../../core/security/device_security_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/geo_utils.dart';
 import '../models/attendance_models.dart';
 import '../providers/attendance_provider.dart';
 import '../services/liveness_evaluator.dart';
+import '../services/offline_attendance_queue.dart';
 
 class AttendanceCaptureScreen extends ConsumerStatefulWidget {
   final bool isClockIn;
@@ -44,10 +48,13 @@ class _AttendanceCaptureScreenState
   bool _loadingLocation = true;
   String? _locationError;
 
-  // Liveness state
+  // Liveness & Security state
   LivenessStatus _liveness = const LivenessStatus();
+  bool _isRootedDevice = false;
   File? _capturedFile;
   double _capturedSmileScore = 0.0;
+  bool _capturedBlink = false;
+  bool _capturedHeadTurn = false;
   final _notesCtrl = TextEditingController();
 
   @override
@@ -89,6 +96,18 @@ class _AttendanceCaptureScreenState
       _isInitializing = true;
       _initError = null;
     });
+
+    // Security check: block rooted / jailbroken devices
+    _isRootedDevice =
+        await ref.read(deviceSecurityProvider).isRootedOrJailbroken();
+    if (_isRootedDevice) {
+      setState(() {
+        _isInitializing = false;
+        _initError =
+            'Perangkat terdeteksi Root / Jailbreak. Absensi diblokir demi keamanan data perusahaan.';
+      });
+      return;
+    }
 
     final statuses = await [
       Permission.camera,
@@ -218,7 +237,8 @@ class _AttendanceCaptureScreenState
         smilingProbability: firstFace?.smilingProbability,
         leftEyeOpenProbability: firstFace?.leftEyeOpenProbability,
         rightEyeOpenProbability: firstFace?.rightEyeOpenProbability,
-        previousStableFrames: _liveness.stableValidFrames,
+        headEulerAngleY: firstFace?.headEulerAngleY,
+        previous: _liveness,
       );
 
       if (mounted) {
@@ -279,6 +299,8 @@ class _AttendanceCaptureScreenState
         setState(() {
           _capturedFile = File(xfile.path);
           _capturedSmileScore = _liveness.smileScore;
+          _capturedBlink = _liveness.blinkVerified;
+          _capturedHeadTurn = _liveness.headTurnVerified;
           _isCapturing = false;
         });
       }
@@ -309,6 +331,8 @@ class _AttendanceCaptureScreenState
     setState(() => _isSubmitting = true);
 
     try {
+      final deviceId =
+          await ref.read(deviceSecurityProvider).getOrCreateDeviceId();
       await ref.read(attendanceRepositoryProvider).submitAttendance(
             isClockIn: widget.isClockIn,
             selfieFile: _capturedFile!,
@@ -316,7 +340,11 @@ class _AttendanceCaptureScreenState
             longitude: _position!.longitude,
             accuracy: _position!.accuracy,
             smileScore: _capturedSmileScore,
+            blinkVerified: _capturedBlink,
+            headTurnVerified: _capturedHeadTurn,
             isMockLocation: _position!.isMocked,
+            isRootedDevice: _isRootedDevice,
+            deviceId: deviceId,
             notes: _notesCtrl.text,
           );
 
@@ -336,6 +364,48 @@ class _AttendanceCaptureScreenState
           ),
         );
         Navigator.of(context).pop(true);
+      }
+    } on ApiException catch (e) {
+      // Encrypted Offline Mode fallback when no internet connection
+      if (e.code == 'NETWORK_ERROR') {
+        final deviceId =
+            await ref.read(deviceSecurityProvider).getOrCreateDeviceId();
+        await ref.read(offlineAttendanceQueueProvider).enqueue(
+              QueuedOfflineAttendance(
+                offlineId: const Uuid().v4(),
+                action: widget.isClockIn ? 'clock_in' : 'clock_out',
+                latitude: _position!.latitude,
+                longitude: _position!.longitude,
+                accuracy: _position!.accuracy,
+                smileScore: _capturedSmileScore,
+                blinkVerified: _capturedBlink,
+                headTurnVerified: _capturedHeadTurn,
+                isMockLocation: _position!.isMocked,
+                isRootedDevice: _isRootedDevice,
+                deviceId: deviceId,
+                clientCapturedAt: DateTime.now().toUtc().toIso8601String(),
+                notes: _notesCtrl.text.trim(),
+              ),
+            );
+        ref.invalidate(pendingOfflineCountProvider);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              backgroundColor: AppColors.warning,
+              content: Text(
+                'Sinyal offline: Absen disimpan lokal terenkripsi & akan tersinkron saat online.',
+              ),
+            ),
+          );
+          Navigator.of(context).pop(true);
+        }
+        return;
+      }
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(backgroundColor: AppColors.danger, content: Text(e.message)),
+        );
       }
     } catch (e) {
       if (mounted) {
@@ -495,7 +565,7 @@ class _AttendanceCaptureScreenState
                   children: [
                     _checkPill('Radius OK', locationOk),
                     _checkPill('1 Wajah', _liveness.singleFaceDetected),
-                    _checkPill('Mata Terbuka', _liveness.eyesOpen),
+                    _checkPill('Kedip / Toleh', _liveness.activeChallengePassed),
                     _checkPill('Senyum', _liveness.smiling),
                   ],
                 ),

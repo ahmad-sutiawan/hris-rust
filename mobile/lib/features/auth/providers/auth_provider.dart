@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/security/device_security_service.dart';
 import '../../../core/storage/token_storage.dart';
 import '../models/auth_models.dart';
 
@@ -40,8 +41,10 @@ class AuthState {
 class AuthNotifier extends StateNotifier<AuthState> {
   final Dio _dio;
   final TokenStorage _storage;
+  final DeviceSecurityService _security;
 
-  AuthNotifier(this._dio, this._storage) : super(const AuthState()) {
+  AuthNotifier(this._dio, this._storage, this._security)
+      : super(const AuthState()) {
     _restoreSession();
   }
 
@@ -78,11 +81,14 @@ class AuthNotifier extends StateNotifier<AuthState> {
   Future<bool> login(String identifier, String password) async {
     state = state.copyWith(isLoading: true, clearError: true);
     try {
+      final deviceId = await _security.getOrCreateDeviceId();
       final resp = await _dio.post(
         '/api/v1/auth/login',
         data: {
           'identifier': identifier.trim(),
           'password': password,
+          'device_id': deviceId,
+          'device_name': _security.deviceName,
         },
       );
       final data = resp.data as Map<String, dynamic>;
@@ -119,5 +125,6 @@ final authProvider = StateNotifierProvider<AuthNotifier, AuthState>((ref) {
   return AuthNotifier(
     ref.watch(dioProvider),
     ref.watch(tokenStorageProvider),
+    ref.watch(deviceSecurityProvider),
   );
 });

@@ -1,0 +1,377 @@
+use axum::{
+    extract::{Path, State},
+    Json,
+};
+use chrono::{FixedOffset, Utc};
+use uuid::Uuid;
+
+use crate::{
+    error::{AppError, AppResult},
+    middleware::auth::AuthUser,
+    models::{
+        enterprise::{TeamMemberLiveStatusDto, TeamMonitoringResponse, UnifiedApprovalItemDto},
+        LeaveDecisionRequest,
+    },
+    state::AppState,
+};
+
+fn jakarta_today() -> chrono::NaiveDate {
+    let wib = FixedOffset::east_opt(7 * 3600).unwrap();
+    Utc::now().with_timezone(&wib).date_naive()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/manager/team-monitoring",
+    tag = "Manager Self-Service",
+    responses((status = 200, description = "Live team attendance monitoring", body = TeamMonitoringResponse))
+)]
+pub async fn live_team_monitoring(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> AppResult<Json<TeamMonitoringResponse>> {
+    if !auth.is_manager_or_hr() {
+        return Err(AppError::Forbidden(
+            "Hanya Manager atau HR Admin yang dapat melihat monitoring tim".into(),
+        ));
+    }
+
+    let today = jakarta_today();
+
+    let members: Vec<TeamMemberLiveStatusDto> = sqlx::query_as(
+        r#"
+        SELECT
+            e.id AS employee_id,
+            e.employee_code,
+            e.full_name,
+            e.job_title,
+            d.name AS department_name,
+            e.avatar_url,
+            CASE
+                WHEN EXISTS(
+                    SELECT 1 FROM leave_requests lr
+                    WHERE lr.employee_id = e.id AND lr.status = 'approved'
+                      AND $2 BETWEEN lr.start_date AND lr.end_date
+                ) THEN 'on_leave'
+                WHEN ar.clock_in_at IS NOT NULL AND ar.status = 'late' THEN 'late'
+                WHEN ar.clock_in_at IS NOT NULL THEN 'present'
+                ELSE 'not_clocked_in'
+            END AS live_status,
+            ar.clock_in_at,
+            ar.clock_out_at,
+            o.name AS office_name
+        FROM employees e
+        JOIN departments d ON d.id = e.department_id
+        LEFT JOIN attendance_records ar ON ar.employee_id = e.id AND ar.work_date = $2
+        LEFT JOIN office_locations o ON o.id = COALESCE(ar.office_location_id, e.office_location_id)
+        WHERE e.is_active = TRUE
+          AND ($3 = 'hr_admin' OR e.manager_id = $1)
+        ORDER BY e.full_name ASC
+        "#,
+    )
+    .bind(auth.id)
+    .bind(today)
+    .bind(&auth.role)
+    .fetch_all(&state.db)
+    .await?;
+
+    let total_members = members.len() as i64;
+    let present_on_time = members.iter().filter(|m| m.live_status == "present").count() as i64;
+    let late = members.iter().filter(|m| m.live_status == "late").count() as i64;
+    let on_leave = members.iter().filter(|m| m.live_status == "on_leave").count() as i64;
+    let not_clocked_in = members
+        .iter()
+        .filter(|m| m.live_status == "not_clocked_in")
+        .count() as i64;
+
+    Ok(Json(TeamMonitoringResponse {
+        work_date: today,
+        total_members,
+        present_on_time,
+        late,
+        on_leave,
+        not_clocked_in,
+        members,
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/manager/approvals",
+    tag = "Manager Self-Service",
+    responses((status = 200, description = "Unified approval queue", body = Vec<UnifiedApprovalItemDto>))
+)]
+pub async fn list_unified_approvals(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> AppResult<Json<Vec<UnifiedApprovalItemDto>>> {
+    if !auth.is_manager_or_hr() {
+        return Err(AppError::Forbidden(
+            "Hanya Manager atau HR Admin yang dapat mengakses Approval Center".into(),
+        ));
+    }
+
+    let mut all_items: Vec<UnifiedApprovalItemDto> = Vec::new();
+
+    // 1. Leaves
+    let leaves: Vec<(Uuid, String, String, String, String, String, String, chrono::DateTime<Utc>)> =
+        sqlx::query_as(
+            r#"
+            SELECT lr.id, e.full_name, e.employee_code, lt.name,
+                   CONCAT(lr.start_date::text, ' s/d ', lr.end_date::text, ' (', lr.total_days, ' hr)'),
+                   lr.reason, lr.status, lr.created_at
+            FROM leave_requests lr
+            JOIN employees e ON e.id = lr.employee_id
+            JOIN leave_types lt ON lt.id = lr.leave_type_id
+            WHERE lr.status = 'pending' AND lr.employee_id <> $1
+              AND ($2 = 'hr_admin' OR e.manager_id = $1)
+            "#,
+        )
+        .bind(auth.id)
+        .bind(&auth.role)
+        .fetch_all(&state.db)
+        .await?;
+
+    for (id, emp, code, title, sub, reason, status, created_at) in leaves {
+        all_items.push(UnifiedApprovalItemDto {
+            id,
+            kind: "leave".into(),
+            employee_name: emp,
+            employee_code: code,
+            title,
+            subtitle: sub,
+            reason,
+            status,
+            created_at,
+        });
+    }
+
+    // 2. Overtime
+    let overtimes: Vec<(Uuid, String, String, String, String, String, chrono::DateTime<Utc>)> =
+        sqlx::query_as(
+            r#"
+            SELECT o.id, e.full_name, e.employee_code,
+                   CONCAT(o.work_date::text, ' (', o.duration_minutes, ' menit)'),
+                   o.reason, o.status, o.created_at
+            FROM overtime_requests o
+            JOIN employees e ON e.id = o.employee_id
+            WHERE o.status = 'pending' AND o.employee_id <> $1
+              AND ($2 = 'hr_admin' OR e.manager_id = $1)
+            "#,
+        )
+        .bind(auth.id)
+        .bind(&auth.role)
+        .fetch_all(&state.db)
+        .await?;
+
+    for (id, emp, code, sub, reason, status, created_at) in overtimes {
+        all_items.push(UnifiedApprovalItemDto {
+            id,
+            kind: "overtime".into(),
+            employee_name: emp,
+            employee_code: code,
+            title: "Pengajuan Lembur".into(),
+            subtitle: sub,
+            reason,
+            status,
+            created_at,
+        });
+    }
+
+    // 3. Reimbursements
+    let claims: Vec<(Uuid, String, String, String, f64, String, String, chrono::DateTime<Utc>)> =
+        sqlx::query_as(
+            r#"
+            SELECT r.id, e.full_name, e.employee_code, r.title, r.amount,
+                   COALESCE(r.description, r.category), r.status, r.created_at
+            FROM reimbursement_claims r
+            JOIN employees e ON e.id = r.employee_id
+            WHERE r.status = 'pending' AND r.employee_id <> $1
+              AND ($2 = 'hr_admin' OR e.manager_id = $1)
+            "#,
+        )
+        .bind(auth.id)
+        .bind(&auth.role)
+        .fetch_all(&state.db)
+        .await?;
+
+    for (id, emp, code, title, amount, reason, status, created_at) in claims {
+        all_items.push(UnifiedApprovalItemDto {
+            id,
+            kind: "reimbursement".into(),
+            employee_name: emp,
+            employee_code: code,
+            title,
+            subtitle: format!("Rp {:.0}", amount),
+            reason,
+            status,
+            created_at,
+        });
+    }
+
+    // 4. Loans
+    let loans: Vec<(Uuid, String, String, f64, i32, String, String, chrono::DateTime<Utc>)> =
+        sqlx::query_as(
+            r#"
+            SELECT l.id, e.full_name, e.employee_code, l.amount, l.tenor_months,
+                   l.reason, l.status, l.created_at
+            FROM employee_loans l
+            JOIN employees e ON e.id = l.employee_id
+            WHERE l.status = 'pending' AND l.employee_id <> $1
+              AND ($2 = 'hr_admin' OR e.manager_id = $1)
+            "#,
+        )
+        .bind(auth.id)
+        .bind(&auth.role)
+        .fetch_all(&state.db)
+        .await?;
+
+    for (id, emp, code, amount, tenor, reason, status, created_at) in loans {
+        all_items.push(UnifiedApprovalItemDto {
+            id,
+            kind: "loan".into(),
+            employee_name: emp,
+            employee_code: code,
+            title: "Pinjaman Karyawan".into(),
+            subtitle: format!("Rp {:.0} • {} bulan", amount, tenor),
+            reason,
+            status,
+            created_at,
+        });
+    }
+
+    // 5. Shift Swaps
+    let swaps: Vec<(Uuid, String, String, String, String, String, chrono::DateTime<Utc>)> =
+        sqlx::query_as(
+            r#"
+            SELECT s.id, r.full_name, r.employee_code,
+                   CONCAT('Tukar dgn ', t.full_name, ' tgl ', s.schedule_date::text),
+                   s.reason, s.status, s.created_at
+            FROM shift_swap_requests s
+            JOIN employees r ON r.id = s.requester_id
+            JOIN employees t ON t.id = s.target_employee_id
+            WHERE s.status = 'pending' AND s.requester_id <> $1
+              AND ($2 = 'hr_admin' OR r.manager_id = $1)
+            "#,
+        )
+        .bind(auth.id)
+        .bind(&auth.role)
+        .fetch_all(&state.db)
+        .await?;
+
+    for (id, emp, code, sub, reason, status, created_at) in swaps {
+        all_items.push(UnifiedApprovalItemDto {
+            id,
+            kind: "shift_swap".into(),
+            employee_name: emp,
+            employee_code: code,
+            title: "Tukar Shift".into(),
+            subtitle: sub,
+            reason,
+            status,
+            created_at,
+        });
+    }
+
+    all_items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    Ok(Json(all_items))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/manager/approvals/{kind}/{id}/decision",
+    tag = "Manager Self-Service",
+    request_body = LeaveDecisionRequest,
+    responses((status = 200, description = "Approval decision recorded"))
+)]
+pub async fn decide_unified_approval(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path((kind, id)): Path<(String, Uuid)>,
+    Json(payload): Json<LeaveDecisionRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    if !auth.is_manager_or_hr() {
+        return Err(AppError::Forbidden("Akses ditolak".into()));
+    }
+
+    let action = payload.action.to_lowercase();
+    if action != "approve" && action != "reject" {
+        return Err(AppError::BadRequest(
+            "action harus 'approve' atau 'reject'".into(),
+        ));
+    }
+
+    let new_status = if action == "approve" {
+        "approved"
+    } else {
+        "rejected"
+    };
+    let rej_reason = if action == "reject" {
+        Some(
+            payload
+                .rejection_reason
+                .unwrap_or_else(|| "Ditolak oleh atasan".into()),
+        )
+    } else {
+        None
+    };
+
+    let table = match kind.as_str() {
+        "leave" => "leave_requests",
+        "overtime" => "overtime_requests",
+        "reimbursement" => "reimbursement_claims",
+        "loan" => "employee_loans",
+        "shift_swap" => "shift_swap_requests",
+        _ => return Err(AppError::BadRequest("Jenis approval tidak valid".into())),
+    };
+
+    let query_str = format!(
+        "UPDATE {table} SET status = $1, approver_id = $2, approved_at = NOW(), rejection_reason = $3 WHERE id = $4 AND status = 'pending'"
+    );
+    let res = sqlx::query(&query_str)
+        .bind(new_status)
+        .bind(auth.id)
+        .bind(rej_reason)
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound(
+            "Pengajuan tidak ditemukan atau sudah diproses".into(),
+        ));
+    }
+
+    Ok(Json(serde_json::json!({
+        "id": id,
+        "kind": kind,
+        "status": new_status
+    })))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/employees/{id}/reset-device",
+    tag = "Manager Self-Service",
+    responses((status = 200, description = "Device binding reset"))
+)]
+pub async fn reset_employee_device(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<serde_json::Value>> {
+    if auth.role != "hr_admin" {
+        return Err(AppError::Forbidden(
+            "Hanya HR Admin yang dapat mereset Device Binding karyawan".into(),
+        ));
+    }
+
+    sqlx::query("UPDATE employees SET bound_device_id = NULL, bound_device_name = NULL, updated_at = NOW() WHERE id = $1")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+
+    Ok(Json(serde_json::json!({
+        "message": "Device binding berhasil direset"
+    })))
+}

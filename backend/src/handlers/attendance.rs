@@ -10,6 +10,7 @@ use crate::{
     error::{AppError, AppResult},
     middleware::auth::AuthUser,
     models::{
+        enterprise::{OfflineSyncRequest, OfflineSyncResponse, OfflineSyncResultItem},
         AttendanceHistoryResponse, AttendanceRecordDto, AttendanceSummaryDto, OfficeLocationDto,
         TodayAttendanceResponse, ValidateLocationRequest, ValidateLocationResponse, WorkShiftDto,
     },
@@ -178,9 +179,14 @@ struct ParsedAttendancePayload {
     longitude: f64,
     accuracy: f64,
     smile_score: f64,
+    blink_verified: bool,
+    head_turn_verified: bool,
     face_detected: bool,
     face_count: i32,
     is_mock_location: bool,
+    is_rooted_device: bool,
+    device_id: Option<String>,
+    wifi_bssid: Option<String>,
     notes: Option<String>,
     face_metadata: serde_json::Value,
     selfie_bytes: Vec<u8>,
@@ -192,9 +198,14 @@ async fn parse_attendance_multipart(mut multipart: Multipart) -> AppResult<Parse
     let mut longitude: Option<f64> = None;
     let mut accuracy: f64 = 0.0;
     let mut smile_score: Option<f64> = None;
+    let mut blink_verified: bool = false;
+    let mut head_turn_verified: bool = false;
     let mut face_detected: bool = false;
     let mut face_count: i32 = 0;
     let mut is_mock_location: bool = false;
+    let mut is_rooted_device: bool = false;
+    let mut device_id: Option<String> = None;
+    let mut wifi_bssid: Option<String> = None;
     let mut notes: Option<String> = None;
     let mut face_metadata: serde_json::Value = serde_json::json!({});
     let mut selfie_bytes: Option<Vec<u8>> = None;
@@ -222,6 +233,30 @@ async fn parse_attendance_multipart(mut multipart: Multipart) -> AppResult<Parse
             "smile_score" => {
                 let text = field.text().await.unwrap_or_default();
                 smile_score = text.parse().ok();
+            }
+            "blink_verified" => {
+                let text = field.text().await.unwrap_or_default();
+                blink_verified = text == "true" || text == "1";
+            }
+            "head_turn_verified" => {
+                let text = field.text().await.unwrap_or_default();
+                head_turn_verified = text == "true" || text == "1";
+            }
+            "is_rooted_device" => {
+                let text = field.text().await.unwrap_or_default();
+                is_rooted_device = text == "true" || text == "1";
+            }
+            "device_id" => {
+                let text = field.text().await.unwrap_or_default();
+                if !text.trim().is_empty() {
+                    device_id = Some(text.trim().to_string());
+                }
+            }
+            "wifi_bssid" => {
+                let text = field.text().await.unwrap_or_default();
+                if !text.trim().is_empty() {
+                    wifi_bssid = Some(text.trim().to_lowercase());
+                }
             }
             "face_detected" => {
                 let text = field.text().await.unwrap_or_default();
@@ -283,9 +318,14 @@ async fn parse_attendance_multipart(mut multipart: Multipart) -> AppResult<Parse
         longitude,
         accuracy,
         smile_score,
+        blink_verified,
+        head_turn_verified,
         face_detected,
         face_count,
         is_mock_location,
+        is_rooted_device,
+        device_id,
+        wifi_bssid,
         notes,
         face_metadata,
         selfie_bytes,
@@ -297,19 +337,31 @@ async fn validate_attendance_security(
     state: &AppState,
     payload: &ParsedAttendancePayload,
 ) -> AppResult<(OfficeLocationDto, f64)> {
-    // 1. Anti-Mock GPS
+    // 1. Anti-Mock GPS & Anti-Root/Jailbreak
     if payload.is_mock_location {
         return Err(AppError::unprocessable(
             "MOCK_LOCATION_DETECTED",
             "Fake GPS / Mock Location terdeteksi. Absensi ditolak demi keamanan.",
         ));
     }
+    if payload.is_rooted_device {
+        return Err(AppError::unprocessable(
+            "ROOTED_DEVICE_BLOCKED",
+            "Perangkat yang di-root atau di-jailbreak tidak diizinkan melakukan absensi.",
+        ));
+    }
 
-    // 2. Face Detection & Single Face Check
+    // 2. Face Detection & Active Liveness Check (Blink / Head Turn + Smile)
     if !payload.face_detected || payload.face_count != 1 {
         return Err(AppError::unprocessable(
             "INVALID_FACE_DETECTION",
             "Pastikan tepat 1 wajah terdeteksi dengan jelas di dalam bingkai kamera.",
+        ));
+    }
+    if !payload.blink_verified && !payload.head_turn_verified {
+        return Err(AppError::unprocessable(
+            "ACTIVE_LIVENESS_FAILED",
+            "Verifikasi liveness aktif (kedipan mata atau gerakan kepala) belum terpenuhi.",
         ));
     }
 
@@ -426,6 +478,10 @@ pub async fn clock_in(
             "face_detected": payload.face_detected,
             "face_count": payload.face_count,
             "smile_score": payload.smile_score,
+            "blink_verified": payload.blink_verified,
+            "head_turn_verified": payload.head_turn_verified,
+            "device_id": payload.device_id,
+            "wifi_bssid": payload.wifi_bssid,
             "client_metadata": payload.face_metadata
         }
     });
@@ -436,8 +492,9 @@ pub async fn clock_in(
             employee_id, work_date, office_location_id,
             clock_in_at, clock_in_lat, clock_in_lng, clock_in_accuracy,
             clock_in_distance_meters, clock_in_selfie_url, clock_in_smile_score,
-            clock_in_is_mock, status, notes, face_metadata
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+            clock_in_is_mock, is_rooted_device, device_id, wifi_bssid,
+            status, notes, face_metadata
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
         "#,
     )
     .bind(auth.id)
@@ -451,6 +508,9 @@ pub async fn clock_in(
     .bind(&selfie_url)
     .bind(payload.smile_score)
     .bind(payload.is_mock_location)
+    .bind(payload.is_rooted_device)
+    .bind(&payload.device_id)
+    .bind(&payload.wifi_bssid)
     .bind(status)
     .bind(&payload.notes)
     .bind(&metadata)
@@ -524,6 +584,10 @@ pub async fn clock_out(
         }
     });
 
+    let work_duration_minutes = existing
+        .clock_in_at
+        .map(|in_at| (now_utc - in_at).num_minutes().max(0) as i32);
+
     sqlx::query(
         r#"
         UPDATE attendance_records
@@ -536,9 +600,10 @@ pub async fn clock_out(
             clock_out_selfie_url = $6,
             clock_out_smile_score = $7,
             clock_out_is_mock = $8,
-            face_metadata = face_metadata || $9::jsonb,
+            work_duration_minutes = $9,
+            face_metadata = face_metadata || $10::jsonb,
             updated_at = NOW()
-        WHERE id = $10
+        WHERE id = $11
         "#,
     )
     .bind(now_utc)
@@ -549,6 +614,7 @@ pub async fn clock_out(
     .bind(&selfie_url)
     .bind(payload.smile_score)
     .bind(payload.is_mock_location)
+    .bind(work_duration_minutes)
     .bind(&clock_out_meta)
     .bind(existing.id)
     .execute(&state.db)
@@ -607,7 +673,7 @@ pub async fn get_history(
             ar.clock_in_distance_meters, ar.clock_in_selfie_url, ar.clock_in_smile_score,
             ar.clock_out_at, ar.clock_out_lat, ar.clock_out_lng,
             ar.clock_out_distance_meters, ar.clock_out_selfie_url, ar.clock_out_smile_score,
-            ar.status, ar.notes
+            ar.status, ar.notes, ar.work_duration_minutes, ar.is_offline_sync
         FROM attendance_records ar
         LEFT JOIN office_locations o ON o.id = ar.office_location_id
         WHERE ar.employee_id = $1 AND ar.work_date >= $2 AND ar.work_date < $3
@@ -651,7 +717,7 @@ async fn fetch_attendance_by_date(
             ar.clock_in_distance_meters, ar.clock_in_selfie_url, ar.clock_in_smile_score,
             ar.clock_out_at, ar.clock_out_lat, ar.clock_out_lng,
             ar.clock_out_distance_meters, ar.clock_out_selfie_url, ar.clock_out_smile_score,
-            ar.status, ar.notes
+            ar.status, ar.notes, ar.work_duration_minutes, ar.is_offline_sync
         FROM attendance_records ar
         LEFT JOIN office_locations o ON o.id = ar.office_location_id
         WHERE ar.employee_id = $1 AND ar.work_date = $2
@@ -663,6 +729,171 @@ async fn fetch_attendance_by_date(
     .await?;
 
     Ok(record)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/attendance/sync-offline",
+    tag = "Attendance",
+    request_body = OfflineSyncRequest,
+    responses((status = 200, description = "Offline attendance logs synced", body = OfflineSyncResponse))
+)]
+pub async fn sync_offline(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(req): Json<OfflineSyncRequest>,
+) -> AppResult<Json<OfflineSyncResponse>> {
+    let offices: Vec<OfficeLocationDto> = sqlx::query_as(
+        "SELECT id, name, address, latitude, longitude, radius_meters, is_active FROM office_locations WHERE is_active = TRUE",
+    )
+    .fetch_all(&state.db)
+    .await?;
+
+    let wib = FixedOffset::east_opt(7 * 3600).unwrap();
+    let mut results = Vec::new();
+    let mut synced_count = 0usize;
+
+    for item in req.items {
+        if item.is_mock_location || item.is_rooted_device {
+            results.push(OfflineSyncResultItem {
+                offline_id: item.offline_id,
+                status: "rejected".into(),
+                message: "Fake GPS atau perangkat root terdeteksi".into(),
+            });
+            continue;
+        }
+        if item.smile_score < state.config.min_smile_score
+            || (!item.blink_verified && !item.head_turn_verified)
+        {
+            results.push(OfflineSyncResultItem {
+                offline_id: item.offline_id,
+                status: "rejected".into(),
+                message: "Verifikasi liveness wajah tidak valid".into(),
+            });
+            continue;
+        }
+
+        let Some((office, dist)) = find_nearest_office(item.latitude, item.longitude, &offices) else {
+            results.push(OfflineSyncResultItem {
+                offline_id: item.offline_id,
+                status: "rejected".into(),
+                message: "Kantor aktif tidak ditemukan".into(),
+            });
+            continue;
+        };
+
+        if state.config.strict_radius_enforcement && dist > office.radius_meters {
+            results.push(OfflineSyncResultItem {
+                offline_id: item.offline_id,
+                status: "rejected".into(),
+                message: format!("Di luar radius kantor ({:.1} m)", dist),
+            });
+            continue;
+        }
+
+        let work_date = item.client_captured_at.with_timezone(&wib).date_naive();
+        let existing_offline: Option<(Uuid,)> =
+            sqlx::query_as("SELECT id FROM attendance_records WHERE offline_id = $1")
+                .bind(&item.offline_id)
+                .fetch_optional(&state.db)
+                .await?;
+        if existing_offline.is_some() {
+            results.push(OfflineSyncResultItem {
+                offline_id: item.offline_id,
+                status: "duplicate".into(),
+                message: "Sudah pernah disinkronkan".into(),
+            });
+            continue;
+        }
+
+        if item.action == "clock_in" {
+            let res = sqlx::query(
+                r#"
+                INSERT INTO attendance_records (
+                    employee_id, work_date, office_location_id,
+                    clock_in_at, clock_in_lat, clock_in_lng, clock_in_accuracy,
+                    clock_in_distance_meters, clock_in_smile_score, clock_in_is_mock,
+                    is_rooted_device, is_offline_sync, offline_id, client_captured_at,
+                    device_id, wifi_bssid, status, notes
+                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,FALSE,FALSE,TRUE,$10,$11,$12,$13,'on_time',$14)
+                ON CONFLICT (employee_id, work_date) DO NOTHING
+                "#,
+            )
+            .bind(auth.id)
+            .bind(work_date)
+            .bind(office.id)
+            .bind(item.client_captured_at)
+            .bind(item.latitude)
+            .bind(item.longitude)
+            .bind(item.accuracy)
+            .bind(dist)
+            .bind(item.smile_score)
+            .bind(&item.offline_id)
+            .bind(item.client_captured_at)
+            .bind(&item.device_id)
+            .bind(&item.wifi_bssid)
+            .bind(&item.notes)
+            .execute(&state.db)
+            .await?;
+
+            if res.rows_affected() > 0 {
+                synced_count += 1;
+                results.push(OfflineSyncResultItem {
+                    offline_id: item.offline_id,
+                    status: "synced".into(),
+                    message: "Clock In offline berhasil disinkronkan".into(),
+                });
+            } else {
+                results.push(OfflineSyncResultItem {
+                    offline_id: item.offline_id,
+                    status: "duplicate".into(),
+                    message: "Clock In pada tanggal tersebut sudah tercatat".into(),
+                });
+            }
+        } else {
+            let res = sqlx::query(
+                r#"
+                UPDATE attendance_records
+                SET clock_out_at = $1, clock_out_lat = $2, clock_out_lng = $3,
+                    clock_out_accuracy = $4, clock_out_distance_meters = $5,
+                    clock_out_smile_score = $6, is_offline_sync = TRUE,
+                    work_duration_minutes = GREATEST(EXTRACT(EPOCH FROM ($1 - clock_in_at))::INT / 60, 0),
+                    updated_at = NOW()
+                WHERE employee_id = $7 AND work_date = $8 AND clock_out_at IS NULL
+                "#,
+            )
+            .bind(item.client_captured_at)
+            .bind(item.latitude)
+            .bind(item.longitude)
+            .bind(item.accuracy)
+            .bind(dist)
+            .bind(item.smile_score)
+            .bind(auth.id)
+            .bind(work_date)
+            .execute(&state.db)
+            .await?;
+
+            if res.rows_affected() > 0 {
+                synced_count += 1;
+                results.push(OfflineSyncResultItem {
+                    offline_id: item.offline_id,
+                    status: "synced".into(),
+                    message: "Clock Out offline berhasil disinkronkan".into(),
+                });
+            } else {
+                results.push(OfflineSyncResultItem {
+                    offline_id: item.offline_id,
+                    status: "rejected".into(),
+                    message: "Tidak ada Clock In yang cocok atau sudah Clock Out".into(),
+                });
+            }
+        }
+    }
+
+    Ok(Json(OfflineSyncResponse {
+        synced_count,
+        results,
+    }))
 }
 
 pub fn compute_clock_in_status(
