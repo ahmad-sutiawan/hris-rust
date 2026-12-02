@@ -7,6 +7,10 @@
 backend/target/
 backend/Cargo.lock
 
+# Web Admin
+web/node_modules/
+web/dist/
+
 # Flutter / Dart
 mobile/.dart_tool/
 mobile/.packages

@@ -69,6 +69,16 @@ use crate::{
         handlers::manager::list_unified_approvals,
         handlers::manager::decide_unified_approval,
         handlers::manager::reset_employee_device,
+        handlers::admin::get_overview,
+        handlers::admin::list_shifts,
+        handlers::admin::create_employee,
+        handlers::admin::update_employee_status,
+        handlers::admin::create_office,
+        handlers::admin::update_office,
+        handlers::admin::get_attendance_report,
+        handlers::admin::export_attendance_csv,
+        handlers::admin::generate_monthly_payslips,
+        handlers::admin::create_announcement,
         handlers::leave::list_leave_types,
         handlers::leave::get_my_balances,
         handlers::leave::submit_leave,
@@ -131,6 +141,13 @@ use crate::{
         models::enterprise::UnifiedApprovalItemDto,
         models::enterprise::TeamMemberLiveStatusDto,
         models::enterprise::TeamMonitoringResponse,
+        handlers::admin::AdminOverviewResponse,
+        handlers::admin::CreateEmployeeRequest,
+        handlers::admin::ToggleEmployeeStatusRequest,
+        handlers::admin::UpsertOfficeRequest,
+        handlers::admin::AdminAttendanceReportRow,
+        handlers::admin::GeneratePayrollRequest,
+        handlers::admin::CreateAnnouncementRequest,
     ))
 )]
 struct ApiDoc;
@@ -213,6 +230,17 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/manager/approvals", get(handlers::manager::list_unified_approvals))
         .route("/api/v1/manager/approvals/{kind}/{id}/decision", post(handlers::manager::decide_unified_approval))
         .route("/api/v1/employees/{id}/reset-device", post(handlers::manager::reset_employee_device))
+        // HR Admin Panel APIs
+        .route("/api/v1/admin/overview", get(handlers::admin::get_overview))
+        .route("/api/v1/admin/shifts", get(handlers::admin::list_shifts))
+        .route("/api/v1/admin/employees", post(handlers::admin::create_employee))
+        .route("/api/v1/admin/employees/{id}/status", put(handlers::admin::update_employee_status))
+        .route("/api/v1/admin/offices", post(handlers::admin::create_office))
+        .route("/api/v1/admin/offices/{id}", put(handlers::admin::update_office))
+        .route("/api/v1/admin/attendance-report", get(handlers::admin::get_attendance_report))
+        .route("/api/v1/admin/attendance-report/csv", get(handlers::admin::export_attendance_csv))
+        .route("/api/v1/admin/payslips/generate", post(handlers::admin::generate_monthly_payslips))
+        .route("/api/v1/admin/announcements", post(handlers::admin::create_announcement))
         // Leave
         .route("/api/v1/leaves/types", get(handlers::leave::list_leave_types))
         .route("/api/v1/leaves/balances", get(handlers::leave::get_my_balances))

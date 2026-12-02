@@ -26,6 +26,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
+- **Web Admin Panel HRD**: `http://localhost:3000` (Login: `hr@hris.local` / `password123`)
 - **Rust API**: `http://localhost:8080`
 - **Health Check**: `http://localhost:8080/health`
 - **Swagger / OpenAPI Docs**: `http://localhost:8080/swagger-ui`

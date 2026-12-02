@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/lib/api.ts","./src/pages/approvalspage.tsx","./src/pages/attendancereportpage.tsx","./src/pages/dashboardpage.tsx","./src/pages/employeespage.tsx","./src/pages/loginpage.tsx","./src/pages/officespage.tsx","./src/pages/payrollannouncementspage.tsx"],"version":"5.9.3"}
