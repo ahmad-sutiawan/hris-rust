@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Download, Eye, X } from 'lucide-react';
+import { Download, Eye, FileSpreadsheet, X } from 'lucide-react';
 import { apiFetch, downloadCsvReport } from '../lib/api';
 
 interface ReportRow {
@@ -46,23 +46,28 @@ export function AttendanceReportPage() {
   const lateCount = rows.filter((r) => r.status === 'late').length;
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-2xl font-extrabold">Laporan Absensi Bulanan</h2>
-          <p className="text-sm text-slate-500">
-            Rekapitulasi kehadiran, jarak GPS, skor liveness senyum, durasi kerja, dan ekspor CSV
-          </p>
+    <div className="space-y-3">
+      <div className="erp-panel px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <FileSpreadsheet className="w-4 h-4 text-[#0070F2]" />
+          <div>
+            <h2 className="text-[13px] font-bold uppercase tracking-wide text-slate-900 dark:text-white">
+              TIME & ATTENDANCE AUDIT LEDGER
+            </h2>
+            <p className="text-[10.5px] text-slate-500">
+              Jurnal kehadiran bulanan, verifikasi jarak geofence, skor biometrik, durasi kerja, dan ekspor CSV
+            </p>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-2">
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm"
+            className="erp-input w-36"
           >
             <option value="all">Semua Status</option>
-            <option value="on_time">Tepat Waktu</option>
-            <option value="late">Terlambat</option>
+            <option value="on_time">ON TIME</option>
+            <option value="late">LATE</option>
           </select>
           <input
             type="month"
@@ -71,106 +76,112 @@ export function AttendanceReportPage() {
               setMonth(e.target.value);
               load(e.target.value);
             }}
-            className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm"
+            className="erp-input w-36 font-mono"
           />
-          <button
-            onClick={() => downloadCsvReport(month)}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold"
-          >
-            <Download className="w-4 h-4" />
+          <button onClick={() => downloadCsvReport(month)} className="erp-btn-primary bg-emerald-600 border-emerald-700 hover:bg-emerald-700">
+            <Download className="w-3.5 h-3.5" />
             Export CSV
           </button>
         </div>
       </div>
 
-      <div className="grid grid-cols-3 gap-4">
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4">
-          <div className="text-xs text-slate-500">Total Log Kehadiran</div>
-          <div className="text-2xl font-extrabold tabular-nums mt-1">{rows.length}</div>
+      <div className="grid grid-cols-3 gap-2.5">
+        <div className="erp-panel p-2.5 border-l-[3px] border-l-[#0070F2]">
+          <div className="text-[10px] font-bold uppercase text-slate-500">Total Entries</div>
+          <div className="text-[16px] font-mono font-bold mt-0.5">{rows.length}</div>
         </div>
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4">
-          <div className="text-xs text-slate-500">Tepat Waktu</div>
-          <div className="text-2xl font-extrabold text-emerald-600 tabular-nums mt-1">{onTimeCount}</div>
+        <div className="erp-panel p-2.5 border-l-[3px] border-l-emerald-600">
+          <div className="text-[10px] font-bold uppercase text-slate-500">On-Time Records</div>
+          <div className="text-[16px] font-mono font-bold text-emerald-600 mt-0.5">{onTimeCount}</div>
         </div>
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4">
-          <div className="text-xs text-slate-500">Terlambat</div>
-          <div className="text-2xl font-extrabold text-amber-600 tabular-nums mt-1">{lateCount}</div>
+        <div className="erp-panel p-2.5 border-l-[3px] border-l-amber-500">
+          <div className="text-[10px] font-bold uppercase text-slate-500">Late Exceptions</div>
+          <div className="text-[16px] font-mono font-bold text-amber-600 mt-0.5">{lateCount}</div>
         </div>
       </div>
 
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+      <div className="erp-panel overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs uppercase text-slate-500">
+          <table className="w-full border-collapse">
+            <thead>
               <tr>
-                <th className="px-4 py-3">Tanggal</th>
-                <th className="px-4 py-3">Karyawan</th>
-                <th className="px-4 py-3">Kantor</th>
-                <th className="px-4 py-3">In / Out / Durasi</th>
-                <th className="px-4 py-3">Jarak / Senyum</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3 text-right">Detail</th>
+                <th className="erp-th text-left">Tanggal</th>
+                <th className="erp-th text-left">NIK</th>
+                <th className="erp-th text-left">Nama Karyawan</th>
+                <th className="erp-th text-left">Departemen & Site</th>
+                <th className="erp-th text-center">Clock In</th>
+                <th className="erp-th text-center">Clock Out</th>
+                <th className="erp-th text-center">Durasi</th>
+                <th className="erp-th text-right">Jarak / Liveness</th>
+                <th className="erp-th text-center">Status</th>
+                <th className="erp-th text-center">Audit</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+            <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-10 text-center text-slate-400">
-                    Memuat laporan...
+                  <td colSpan={10} className="erp-td py-8 text-center text-slate-400">
+                    Memuat data ledger absensi...
                   </td>
                 </tr>
               ) : visible.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-10 text-center text-slate-400">
-                    Belum ada log absensi pada filter ini.
+                  <td colSpan={10} className="erp-td py-8 text-center text-slate-400">
+                    Tidak ada catatan absensi untuk periode {month}.
                   </td>
                 </tr>
               ) : (
                 visible.map((r) => (
-                  <tr key={r.id}>
-                    <td className="px-4 py-3 tabular-nums font-medium">{r.work_date}</td>
-                    <td className="px-4 py-3">
-                      <div className="font-semibold">{r.full_name}</div>
-                      <div className="text-xs text-slate-500">
-                        {r.employee_code} • {r.department_name}
-                      </div>
+                  <tr key={r.id} className="hover:bg-blue-50/40 dark:hover:bg-slate-800/40">
+                    <td className="erp-td font-mono font-semibold">{r.work_date}</td>
+                    <td className="erp-td font-mono text-[#0070F2] font-bold">{r.employee_code}</td>
+                    <td className="erp-td font-semibold">{r.full_name}</td>
+                    <td className="erp-td">
+                      <div>{r.department_name}</div>
+                      <div className="text-[10px] text-slate-500">{r.office_name ?? '-'}</div>
                     </td>
-                    <td className="px-4 py-3 text-xs">{r.office_name ?? '-'}</td>
-                    <td className="px-4 py-3 tabular-nums text-xs">
+                    <td className="erp-td text-center font-mono">
                       {r.clock_in_at
-                        ? new Date(r.clock_in_at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
-                        : '--:--'}{' '}
-                      /{' '}
-                      {r.clock_out_at
-                        ? new Date(r.clock_out_at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+                        ? new Date(r.clock_in_at).toLocaleTimeString('id-ID', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })
                         : '--:--'}
-                      {r.work_duration_minutes != null && (
-                        <span className="text-slate-400 ml-1">
-                          ({Math.floor(r.work_duration_minutes / 60)}j {r.work_duration_minutes % 60}m)
-                        </span>
-                      )}
                     </td>
-                    <td className="px-4 py-3 tabular-nums text-xs">
-                      {r.clock_in_distance_meters != null ? `${r.clock_in_distance_meters.toFixed(1)} m` : '-'} •{' '}
+                    <td className="erp-td text-center font-mono">
+                      {r.clock_out_at
+                        ? new Date(r.clock_out_at).toLocaleTimeString('id-ID', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })
+                        : '--:--'}
+                    </td>
+                    <td className="erp-td text-center font-mono">
+                      {r.work_duration_minutes != null
+                        ? `${Math.floor(r.work_duration_minutes / 60)}j ${r.work_duration_minutes % 60}m`
+                        : '-'}
+                    </td>
+                    <td className="erp-td text-right font-mono">
+                      {r.clock_in_distance_meters != null ? `${r.clock_in_distance_meters.toFixed(1)}m` : '-'} /{' '}
                       {r.clock_in_smile_score != null ? `${Math.round(r.clock_in_smile_score * 100)}%` : '-'}
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="erp-td text-center">
                       <span
-                        className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
+                        className={`erp-badge ${
                           r.status === 'late'
-                            ? 'bg-amber-100 text-amber-700'
-                            : 'bg-emerald-100 text-emerald-700'
+                            ? 'bg-amber-50 border-amber-300 text-amber-700'
+                            : 'bg-emerald-50 border-emerald-300 text-emerald-700'
                         }`}
                       >
                         {r.status}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-right">
+                    <td className="erp-td text-center">
                       <button
                         onClick={() => setSelected(r)}
-                        className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                        className="erp-btn-secondary h-6 px-2"
                       >
-                        <Eye className="w-4 h-4" />
+                        <Eye className="w-3 h-3" />
                       </button>
                     </td>
                   </tr>
@@ -182,21 +193,21 @@ export function AttendanceReportPage() {
       </div>
 
       {selected && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-6 space-y-3 text-sm">
-            <div className="flex justify-between items-center">
-              <h3 className="font-bold text-lg">Detail Audit Absensi</h3>
+        <div className="fixed inset-0 bg-black/55 flex items-center justify-center p-4 z-50">
+          <div className="erp-panel w-full max-w-md overflow-hidden">
+            <div className="erp-panel-header">
+              <span className="erp-panel-title">ATTENDANCE RECORD AUDIT</span>
               <button onClick={() => setSelected(null)}>
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="space-y-2 text-xs">
-              <div><span className="text-slate-400">Karyawan:</span> <b>{selected.full_name} ({selected.employee_code})</b></div>
-              <div><span className="text-slate-400">Tanggal:</span> <b>{selected.work_date}</b></div>
-              <div><span className="text-slate-400">Lokasi Kantor:</span> <b>{selected.office_name ?? '-'}</b></div>
-              <div><span className="text-slate-400">Jarak Geofence:</span> <b>{selected.clock_in_distance_meters != null ? `${selected.clock_in_distance_meters.toFixed(1)} meter` : '-'}</b></div>
-              <div><span className="text-slate-400">Skor Liveness Senyum:</span> <b>{selected.clock_in_smile_score != null ? `${Math.round(selected.clock_in_smile_score * 100)}%` : '-'}</b></div>
-              <div><span className="text-slate-400">Metode Sinkronisasi:</span> <b>{selected.is_offline_sync ? 'Offline Encrypted Sync' : 'Real-Time Online'}</b></div>
+            <div className="p-4 space-y-2 text-[11.5px] font-mono">
+              <div>EMPLOYEE: <b>[{selected.employee_code}] {selected.full_name}</b></div>
+              <div>WORK_DATE: <b>{selected.work_date}</b></div>
+              <div>SITE_NAME: <b>{selected.office_name ?? '-'}</b></div>
+              <div>DISTANCE: <b>{selected.clock_in_distance_meters != null ? `${selected.clock_in_distance_meters.toFixed(2)} meters` : '-'}</b></div>
+              <div>LIVENESS_SMILE: <b>{selected.clock_in_smile_score != null ? `${Math.round(selected.clock_in_smile_score * 100)}%` : '-'}</b></div>
+              <div>SYNC_CHANNEL: <b>{selected.is_offline_sync ? 'OFFLINE_ENCRYPTED_QUEUE' : 'REALTIME_TLS'}</b></div>
             </div>
           </div>
         </div>

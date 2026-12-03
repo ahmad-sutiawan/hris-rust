@@ -2,6 +2,81 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Enterprise Architectural Vector Canvas (SAP Horizon Isometric Blueprint) */
+.erp-vector-canvas {
+  background-color: #eef2f6;
+  background-image:
+    radial-gradient(circle at 88% 8%, rgba(0, 112, 242, 0.065) 0%, transparent 42%),
+    radial-gradient(circle at 12% 92%, rgba(13, 148, 136, 0.055) 0%, transparent 45%),
+    url("data:image/svg+xml,%3Csvg width='120' height='120' viewBox='0 0 120 120' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%2394a3b8' stroke-opacity='0.18' stroke-width='0.75'%3E%3Cpath d='M0 24h120M0 48h120M0 72h120M0 96h120M24 0v120M48 0v120M72 0v120M96 0v120'/%3E%3Cpath d='M0 0l120 120M120 0L0 120' stroke-opacity='0.07'/%3E%3Ccircle cx='60' cy='60' r='2.2' fill='%230070f2' fill-opacity='0.14' stroke='none'/%3E%3Cpath d='M56 24h8M60 20v8' stroke='%2364748b' stroke-opacity='0.22'/%3E%3C/g%3E%3C/svg%3E");
+}
+
+.dark .erp-vector-canvas {
+  background-color: #0b111b;
+  background-image:
+    radial-gradient(circle at 88% 8%, rgba(0, 112, 242, 0.12) 0%, transparent 40%),
+    radial-gradient(circle at 10% 90%, rgba(20, 184, 166, 0.08) 0%, transparent 42%),
+    url("data:image/svg+xml,%3Csvg width='120' height='120' viewBox='0 0 120 120' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%23334155' stroke-opacity='0.32' stroke-width='0.75'%3E%3Cpath d='M0 24h120M0 48h120M0 72h120M0 96h120M24 0v120M48 0v120M72 0v120M96 0v120'/%3E%3Cpath d='M0 0l120 120M120 0L0 120' stroke-opacity='0.12'/%3E%3Ccircle cx='60' cy='60' r='2' fill='%2338bdf8' fill-opacity='0.18' stroke='none'/%3E%3C/g%3E%3C/svg%3E");
+}
+
+.erp-login-vector {
+  background-color: #0d1522;
+  background-image:
+    radial-gradient(circle at 80% 18%, rgba(0, 112, 242, 0.24) 0%, transparent 45%),
+    radial-gradient(circle at 18% 85%, rgba(231, 159, 0, 0.12) 0%, transparent 40%),
+    url("data:image/svg+xml,%3Csvg width='160' height='160' viewBox='0 0 160 160' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%2338bdf8' stroke-opacity='0.10' stroke-width='0.8'%3E%3Cpath d='M0 40h160M0 80h160M0 120h160M40 0v160M80 0v160M120 0v160'/%3E%3Cpolygon points='80,16 144,80 80,144 16,80' stroke-opacity='0.16'/%3E%3Ccircle cx='80' cy='80' r='3' fill='%23f0ab00' fill-opacity='0.35' stroke='none'/%3E%3C/g%3E%3C/svg%3E");
+}
+
+@layer components {
+  .erp-panel {
+    @apply bg-white/95 dark:bg-[#121A26]/95 backdrop-blur-[2px] border border-slate-300 dark:border-slate-700/80 rounded-[3px] shadow-[0_1px_2px_rgba(15,23,42,0.05)];
+  }
+
+  .erp-panel-header {
+    @apply px-3.5 py-2 bg-slate-100/90 dark:bg-slate-800/80 border-b border-slate-300 dark:border-slate-700 flex items-center justify-between gap-2;
+  }
+
+  .erp-panel-title {
+    @apply text-[11px] font-bold uppercase tracking-[0.06em] text-slate-700 dark:text-slate-200 flex items-center gap-1.5;
+  }
+
+  .erp-label {
+    @apply block text-[10px] font-semibold uppercase tracking-[0.05em] text-slate-500 dark:text-slate-400 mb-1;
+  }
+
+  .erp-input {
+    @apply w-full h-7 px-2.5 text-[12px] bg-white dark:bg-[#0E1520] border border-slate-300 dark:border-slate-700 rounded-[2px] text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#0070F2] focus:ring-1 focus:ring-[#0070F2] transition-colors;
+  }
+
+  .erp-textarea {
+    @apply w-full p-2 text-[12px] bg-white dark:bg-[#0E1520] border border-slate-300 dark:border-slate-700 rounded-[2px] text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#0070F2] focus:ring-1 focus:ring-[#0070F2];
+  }
+
+  .erp-btn-primary {
+    @apply inline-flex items-center justify-center gap-1.5 h-7 px-3 text-[11px] font-semibold tracking-wide bg-[#0070F2] hover:bg-[#005AC2] text-white rounded-[2px] border border-[#005AC2] shadow-sm transition disabled:opacity-45;
+  }
+
+  .erp-btn-secondary {
+    @apply inline-flex items-center justify-center gap-1.5 h-7 px-2.5 text-[11px] font-semibold bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-[2px] border border-slate-300 dark:border-slate-600 transition disabled:opacity-45;
+  }
+
+  .erp-btn-danger {
+    @apply inline-flex items-center justify-center gap-1 h-7 px-2.5 text-[11px] font-semibold bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 text-rose-700 dark:text-rose-300 rounded-[2px] border border-rose-300 dark:border-rose-800 transition;
+  }
+
+  .erp-th {
+    @apply px-3 py-1.5 bg-slate-100 dark:bg-slate-800/90 border-b border-r last:border-r-0 border-slate-300 dark:border-slate-700 text-[10px] font-bold uppercase tracking-[0.06em] text-slate-600 dark:text-slate-300 whitespace-nowrap select-none;
+  }
+
+  .erp-td {
+    @apply px-3 py-1.5 border-b border-r last:border-r-0 border-slate-200/90 dark:border-slate-800 text-[11.5px] align-middle;
+  }
+
+  .erp-badge {
+    @apply inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded-[2px] border;
+  }
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }

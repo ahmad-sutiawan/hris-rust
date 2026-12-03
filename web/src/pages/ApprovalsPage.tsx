@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, X } from 'lucide-react';
+import { Check, CheckSquare, X } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 
 interface ApprovalItem {
@@ -11,16 +11,17 @@ interface ApprovalItem {
   subtitle: string;
   reason: string;
   status: string;
+  created_at: string;
 }
 
 const CATEGORIES = [
-  { key: 'all', label: 'Semua' },
-  { key: 'leave', label: 'Cuti' },
-  { key: 'attendance_correction', label: 'Koreksi Absen' },
-  { key: 'overtime', label: 'Lembur' },
-  { key: 'reimbursement', label: 'Klaim' },
-  { key: 'loan', label: 'Pinjaman' },
-  { key: 'shift_swap', label: 'Tukar Shift' },
+  { key: 'all', label: 'ALL QUEUES' },
+  { key: 'leave', label: 'LEAVE' },
+  { key: 'attendance_correction', label: 'CORRECTION' },
+  { key: 'overtime', label: 'OVERTIME' },
+  { key: 'reimbursement', label: 'CLAIM' },
+  { key: 'loan', label: 'LOAN' },
+  { key: 'shift_swap', label: 'SHIFT SWAP' },
 ];
 
 export function ApprovalsPage({ onChanged }: { onChanged?: () => void }) {
@@ -45,7 +46,11 @@ export function ApprovalsPage({ onChanged }: { onChanged?: () => void }) {
     load();
   }, []);
 
-  async function decide(item: ApprovalItem, action: 'approve' | 'reject', rejection_reason?: string) {
+  async function decide(
+    item: ApprovalItem,
+    action: 'approve' | 'reject',
+    rejection_reason?: string,
+  ) {
     await apiFetch(`/api/v1/manager/approvals/${item.kind}/${item.id}/decision`, {
       method: 'POST',
       body: JSON.stringify({ action, rejection_reason }),
@@ -58,106 +63,136 @@ export function ApprovalsPage({ onChanged }: { onChanged?: () => void }) {
   const visible = filter === 'all' ? items : items.filter((i) => i.kind === filter);
 
   return (
-    <div className="space-y-5">
-      <div>
-        <h2 className="text-2xl font-extrabold">Unified Approval Center</h2>
-        <p className="text-sm text-slate-500">
-          Persetujuan satu pintu untuk Cuti, Koreksi Absensi, Lembur, Klaim, Pinjaman, dan Tukar Shift
-        </p>
+    <div className="space-y-3">
+      <div className="erp-panel px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <CheckSquare className="w-4 h-4 text-[#0070F2]" />
+          <div>
+            <h2 className="text-[13px] font-bold uppercase tracking-wide text-slate-900 dark:text-white">
+              UNIFIED WORKFLOW APPROVAL WORKBENCH
+            </h2>
+            <p className="text-[10.5px] text-slate-500">
+              Otorisasi satu pintu untuk Cuti, Koreksi Absen, Lembur, Klaim, Pinjaman, dan Tukar Shift
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-1">
+          {CATEGORIES.map((c) => {
+            const count =
+              c.key === 'all' ? items.length : items.filter((i) => i.kind === c.key).length;
+            return (
+              <button
+                key={c.key}
+                onClick={() => setFilter(c.key)}
+                className={`px-2.5 py-1 text-[10px] font-bold rounded-[2px] border transition ${
+                  filter === c.key
+                    ? 'bg-[#0070F2] text-white border-[#005AC2]'
+                    : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {c.label} ({count})
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      <div className="flex flex-wrap gap-2">
-        {CATEGORIES.map((c) => {
-          const count = c.key === 'all' ? items.length : items.filter((i) => i.kind === c.key).length;
-          return (
-            <button
-              key={c.key}
-              onClick={() => setFilter(c.key)}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition ${
-                filter === c.key
-                  ? 'bg-indigo-600 text-white'
-                  : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              {c.label} ({count})
-            </button>
-          );
-        })}
+      <div className="erp-panel overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse">
+            <thead>
+              <tr>
+                <th className="erp-th text-left w-28">Tipe Dokumen</th>
+                <th className="erp-th text-left w-24">NIK</th>
+                <th className="erp-th text-left">Pemohon</th>
+                <th className="erp-th text-left">Rincian Pengajuan</th>
+                <th className="erp-th text-left">Keterangan / Alasan</th>
+                <th className="erp-th text-right w-40">Otorisasi</th>
+              </tr>
+            </thead>
+            <tbody>
+              {loading ? (
+                <tr>
+                  <td colSpan={6} className="erp-td py-8 text-center text-slate-400">
+                    Memuat dokumen persetujuan...
+                  </td>
+                </tr>
+              ) : visible.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="erp-td py-8 text-center text-slate-400">
+                    Antrean persetujuan bersih (0 dokumen menunggu).
+                  </td>
+                </tr>
+              ) : (
+                visible.map((item) => (
+                  <tr key={`${item.kind}-${item.id}`} className="hover:bg-blue-50/40 dark:hover:bg-slate-800/40">
+                    <td className="erp-td">
+                      <span className="erp-badge bg-blue-50 dark:bg-blue-950 border-blue-300 text-[#0070F2] font-mono">
+                        {item.kind.replace('_', ' ')}
+                      </span>
+                    </td>
+                    <td className="erp-td font-mono font-bold">{item.employee_code}</td>
+                    <td className="erp-td font-semibold">{item.employee_name}</td>
+                    <td className="erp-td">
+                      <div className="font-semibold text-[#0070F2]">{item.title}</div>
+                      <div className="text-[10.5px] font-mono text-slate-500">{item.subtitle}</div>
+                    </td>
+                    <td className="erp-td text-slate-600 dark:text-slate-300">{item.reason}</td>
+                    <td className="erp-td text-right whitespace-nowrap">
+                      <div className="inline-flex gap-1">
+                        <button
+                          onClick={() => decide(item, 'approve')}
+                          className="erp-btn-primary h-6 px-2.5 bg-emerald-600 border-emerald-700 hover:bg-emerald-700"
+                        >
+                          <Check className="w-3 h-3" /> Approve
+                        </button>
+                        <button
+                          onClick={() => setRejectTarget(item)}
+                          className="erp-btn-danger h-6 px-2.5"
+                        >
+                          <X className="w-3 h-3" /> Reject
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
-
-      {loading ? (
-        <div className="text-sm text-slate-400">Memuat antrean persetujuan...</div>
-      ) : visible.length === 0 ? (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-10 text-center text-slate-500">
-          Tidak ada pengajuan yang menunggu persetujuan pada kategori ini.
-        </div>
-      ) : (
-        <div className="grid md:grid-cols-2 gap-4">
-          {visible.map((item) => (
-            <div
-              key={`${item.kind}-${item.id}`}
-              className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 space-y-3"
-            >
-              <div className="flex justify-between items-start">
-                <div>
-                  <div className="font-bold">{item.employee_name}</div>
-                  <div className="text-xs text-slate-500">{item.employee_code}</div>
-                </div>
-                <span className="px-2.5 py-1 rounded-full text-xs font-bold uppercase bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300">
-                  {item.kind.replace('_', ' ')}
-                </span>
-              </div>
-              <div>
-                <div className="text-sm font-semibold text-indigo-600 dark:text-indigo-400">
-                  {item.title} • {item.subtitle}
-                </div>
-                <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">{item.reason}</p>
-              </div>
-              <div className="flex gap-2 pt-2">
-                <button
-                  onClick={() => setRejectTarget(item)}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-xl border border-red-200 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 text-xs font-semibold"
-                >
-                  <X className="w-4 h-4" />
-                  Tolak
-                </button>
-                <button
-                  onClick={() => decide(item, 'approve')}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
-                >
-                  <Check className="w-4 h-4" />
-                  Setujui
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
 
       {rejectTarget && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-6 space-y-4">
-            <h3 className="font-bold text-lg">Alasan Penolakan ({rejectTarget.employee_name})</h3>
-            <textarea
-              rows={3}
-              placeholder="Tuliskan alasan penolakan..."
-              value={rejectReason}
-              onChange={(e) => setRejectReason(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent text-sm"
-            />
-            <div className="flex gap-2">
-              <button
-                onClick={() => setRejectTarget(null)}
-                className="flex-1 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
-              >
-                Batal
+        <div className="fixed inset-0 bg-black/55 flex items-center justify-center p-4 z-50">
+          <div className="erp-panel w-full max-w-md overflow-hidden">
+            <div className="erp-panel-header">
+              <span className="erp-panel-title">REJECT DOCUMENT — {rejectTarget.employee_name}</span>
+              <button onClick={() => setRejectTarget(null)}>
+                <X className="w-4 h-4" />
               </button>
-              <button
-                onClick={() => decide(rejectTarget, 'reject', rejectReason || 'Ditolak oleh atasan')}
-                className="flex-1 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold"
-              >
-                Konfirmasi Tolak
-              </button>
+            </div>
+            <div className="p-4 space-y-3">
+              <label className="erp-label">Catatan Penolakan *</label>
+              <textarea
+                rows={3}
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                placeholder="Tuliskan alasan penolakan..."
+                className="erp-textarea"
+              />
+              <div className="flex justify-end gap-2">
+                <button onClick={() => setRejectTarget(null)} className="erp-btn-secondary">
+                  Cancel
+                </button>
+                <button
+                  onClick={() =>
+                    decide(rejectTarget, 'reject', rejectReason || 'Ditolak oleh atasan')
+                  }
+                  className="erp-btn-danger bg-rose-600 text-white border-rose-700 hover:bg-rose-700"
+                >
+                  Confirm Reject
+                </button>
+              </div>
             </div>
           </div>
         </div>

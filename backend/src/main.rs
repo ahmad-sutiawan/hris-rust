@@ -91,9 +91,16 @@ use crate::{
         handlers::manager::reset_employee_device,
         handlers::admin::get_overview,
         handlers::admin::list_shifts,
+        handlers::admin::create_shift,
+        handlers::admin::update_shift,
+        handlers::admin::delete_shift,
+        handlers::admin::get_shift_roster,
+        handlers::admin::assign_shift_roster,
+        handlers::admin::list_all_shift_swaps,
         handlers::admin::list_all_employees,
         handlers::admin::create_employee,
         handlers::admin::update_employee_admin,
+        handlers::admin::reset_employee_password,
         handlers::admin::update_employee_status,
         handlers::admin::create_office,
         handlers::admin::update_office,
@@ -155,9 +162,17 @@ use crate::{
         models::enterprise::TeamMemberLiveStatusDto,
         models::enterprise::TeamMonitoringResponse,
         handlers::admin::AdminOverviewResponse,
+        handlers::admin::DepartmentMetricDto,
+        handlers::admin::AdminShiftDto,
+        handlers::admin::UpsertShiftRequest,
+        handlers::admin::RosterCellDto,
+        handlers::admin::RosterEmployeeRowDto,
+        handlers::admin::ShiftRosterMatrixResponse,
+        handlers::admin::AssignRosterRequest,
         handlers::admin::AdminEmployeeDto,
         handlers::admin::CreateEmployeeRequest,
         handlers::admin::UpdateEmployeeAdminRequest,
+        handlers::admin::AdminResetPasswordRequest,
         handlers::admin::ToggleEmployeeStatusRequest,
         handlers::admin::UpsertOfficeRequest,
         handlers::admin::AdminAttendanceReportRow,
@@ -281,9 +296,16 @@ async fn main() -> anyhow::Result<()> {
         // HR Admin Panel APIs
         .route("/api/v1/admin/overview", get(handlers::admin::get_overview))
         .route("/api/v1/admin/shifts", get(handlers::admin::list_shifts))
+        .route("/api/v1/admin/shifts", post(handlers::admin::create_shift))
+        .route("/api/v1/admin/shifts/{id}", put(handlers::admin::update_shift))
+        .route("/api/v1/admin/shifts/{id}", delete(handlers::admin::delete_shift))
+        .route("/api/v1/admin/shift-roster", get(handlers::admin::get_shift_roster))
+        .route("/api/v1/admin/shift-roster/assign", post(handlers::admin::assign_shift_roster))
+        .route("/api/v1/admin/shift-swaps", get(handlers::admin::list_all_shift_swaps))
         .route("/api/v1/admin/employees", get(handlers::admin::list_all_employees))
         .route("/api/v1/admin/employees", post(handlers::admin::create_employee))
         .route("/api/v1/admin/employees/{id}", put(handlers::admin::update_employee_admin))
+        .route("/api/v1/admin/employees/{id}/reset-password", post(handlers::admin::reset_employee_password))
         .route("/api/v1/admin/employees/{id}/status", put(handlers::admin::update_employee_status))
         .route("/api/v1/admin/offices", post(handlers::admin::create_office))
         .route("/api/v1/admin/offices/{id}", put(handlers::admin::update_office))

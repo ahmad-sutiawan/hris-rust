@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ExternalLink, LocateFixed, MapPin, Plus, X } from 'lucide-react';
+import { Edit2, ExternalLink, LocateFixed, MapPin, Plus, X } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 
 interface Office {
@@ -99,13 +99,18 @@ export function OfficesPage({ isHrAdmin }: { isHrAdmin: boolean }) {
   }
 
   return (
-    <div className="space-y-5">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-2xl font-extrabold">Lokasi Kantor & Radius Geofencing</h2>
-          <p className="text-sm text-slate-500">
-            Atur titik GPS kantor, cabang, dan proyek beserta toleransi radius (meter)
-          </p>
+    <div className="space-y-3">
+      <div className="erp-panel px-3.5 py-2 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <MapPin className="w-4 h-4 text-[#0070F2]" />
+          <div>
+            <h2 className="text-[13px] font-bold uppercase tracking-wide text-slate-900 dark:text-white">
+              SITE LOCATIONS & HAVERSINE GEOFENCING
+            </h2>
+            <p className="text-[10.5px] text-slate-500">
+              Master titik koordinat GPS kantor pusat, cabang, dan lokasi proyek beserta radius validasi absensi
+            </p>
+          </div>
         </div>
         {isHrAdmin && (
           <button
@@ -121,119 +126,140 @@ export function OfficesPage({ isHrAdmin }: { isHrAdmin: boolean }) {
               });
               setShowModal(true);
             }}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold"
+            className="erp-btn-primary"
           >
-            <Plus className="w-4 h-4" />
-            Tambah Lokasi
+            <Plus className="w-3.5 h-3.5" />
+            New Site Location
           </button>
         )}
       </div>
 
-      <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {offices.map((o) => (
-          <div
-            key={o.id}
-            className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 flex flex-col justify-between"
-          >
-            <div>
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <MapPin className="w-5 h-5 text-indigo-600 shrink-0" />
-                  <h3 className="font-bold">{o.name}</h3>
-                </div>
-                <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 tabular-nums">
-                  {o.radius_meters} m
-                </span>
-              </div>
-              <p className="text-xs text-slate-500 mt-2">{o.address}</p>
-              <div className="flex items-center justify-between mt-3">
-                <p className="text-xs font-mono text-slate-400">
-                  {o.latitude.toFixed(5)}, {o.longitude.toFixed(5)}
-                </p>
-                <a
-                  href={`https://www.google.com/maps?q=${o.latitude},${o.longitude}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-xs text-indigo-600 hover:underline font-semibold"
-                >
-                  Peta <ExternalLink className="w-3 h-3" />
-                </a>
-              </div>
-            </div>
-            {isHrAdmin && (
-              <button
-                onClick={() => openEdit(o)}
-                className="mt-4 w-full py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
-              >
-                Edit Koordinat & Radius
-              </button>
-            )}
-          </div>
-        ))}
+      <div className="erp-panel overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse">
+            <thead>
+              <tr>
+                <th className="erp-th text-left">Nama Lokasi / Site</th>
+                <th className="erp-th text-left">Alamat Operasional</th>
+                <th className="erp-th text-center">Latitude</th>
+                <th className="erp-th text-center">Longitude</th>
+                <th className="erp-th text-center">Radius Geofence</th>
+                <th className="erp-th text-center">Peta</th>
+                {isHrAdmin && <th className="erp-th text-right">Aksi</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {offices.map((o) => (
+                <tr key={o.id} className="hover:bg-blue-50/40 dark:hover:bg-slate-800/40">
+                  <td className="erp-td font-semibold">{o.name}</td>
+                  <td className="erp-td text-slate-600 dark:text-slate-400">{o.address}</td>
+                  <td className="erp-td text-center font-mono">{o.latitude.toFixed(6)}</td>
+                  <td className="erp-td text-center font-mono">{o.longitude.toFixed(6)}</td>
+                  <td className="erp-td text-center">
+                    <span className="erp-badge bg-blue-50 dark:bg-blue-950 border-blue-300 text-[#0070F2] font-mono">
+                      {o.radius_meters} METER
+                    </span>
+                  </td>
+                  <td className="erp-td text-center">
+                    <a
+                      href={`https://www.google.com/maps?q=${o.latitude},${o.longitude}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0070F2] hover:underline"
+                    >
+                      Maps <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </td>
+                  {isHrAdmin && (
+                    <td className="erp-td text-right">
+                      <button
+                        onClick={() => openEdit(o)}
+                        className="erp-btn-secondary h-6 px-2"
+                      >
+                        <Edit2 className="w-3 h-3" /> Edit
+                      </button>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {showModal && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-6">
-            <div className="flex justify-between items-center mb-4">
-              <h3 className="text-lg font-bold">
-                {editingId ? 'Edit Lokasi Kantor' : 'Tambah Lokasi Baru'}
-              </h3>
+        <div className="fixed inset-0 bg-black/55 flex items-center justify-center p-4 z-50">
+          <div className="erp-panel w-full max-w-md overflow-hidden">
+            <div className="erp-panel-header">
+              <span className="erp-panel-title">
+                {editingId ? 'EDIT SITE GEOFENCE' : 'CREATE SITE GEOFENCE'}
+              </span>
               <button onClick={() => setShowModal(false)}>
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleSubmit} className="space-y-3 text-sm">
-              <input
-                placeholder="Nama Kantor / Proyek"
-                required
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent"
-              />
-              <input
-                placeholder="Alamat Lengkap"
-                required
-                value={form.address}
-                onChange={(e) => setForm({ ...form, address: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent"
-              />
-              <select
-                value={form.location_type}
-                onChange={(e) => setForm({ ...form, location_type: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800"
-              >
-                <option value="hq">Headquarters (Kantor Pusat)</option>
-                <option value="branch">Branch (Kantor Cabang)</option>
-                <option value="project_site">Project Site (Area Proyek)</option>
-              </select>
+            <form onSubmit={handleSubmit} className="p-4 space-y-3">
+              <div>
+                <label className="erp-label">Nama Lokasi Kantor / Proyek *</label>
+                <input
+                  required
+                  value={form.name}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  className="erp-input"
+                />
+              </div>
+              <div>
+                <label className="erp-label">Alamat Lengkap *</label>
+                <input
+                  required
+                  value={form.address}
+                  onChange={(e) => setForm({ ...form, address: e.target.value })}
+                  className="erp-input"
+                />
+              </div>
+              <div>
+                <label className="erp-label">Klasifikasi Lokasi</label>
+                <select
+                  value={form.location_type}
+                  onChange={(e) => setForm({ ...form, location_type: e.target.value })}
+                  className="erp-input"
+                >
+                  <option value="hq">HQ — Kantor Pusat</option>
+                  <option value="branch">BRANCH — Kantor Cabang</option>
+                  <option value="project_site">PROJECT_SITE — Area Proyek</option>
+                </select>
+              </div>
               <button
                 type="button"
                 onClick={fillBrowserGps}
                 disabled={locating}
-                className="w-full py-2 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 font-semibold text-xs inline-flex items-center justify-center gap-1.5 hover:bg-teal-100"
+                className="erp-btn-secondary w-full"
               >
-                <LocateFixed className="w-4 h-4" />
-                {locating ? 'Mengambil GPS...' : 'Gunakan Titik Lokasi Saya Saat Ini'}
+                <LocateFixed className="w-3.5 h-3.5 text-[#0070F2]" />
+                {locating ? 'Mengambil Koordinat GPS...' : 'Ambil Titik Koordinat Lokasi Saya Sekarang'}
               </button>
-              <div className="grid grid-cols-2 gap-3">
-                <input
-                  placeholder="Latitude"
-                  required
-                  value={form.latitude}
-                  onChange={(e) => setForm({ ...form, latitude: e.target.value })}
-                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent"
-                />
-                <input
-                  placeholder="Longitude"
-                  required
-                  value={form.longitude}
-                  onChange={(e) => setForm({ ...form, longitude: e.target.value })}
-                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent"
-                />
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="erp-label">Latitude</label>
+                  <input
+                    required
+                    value={form.latitude}
+                    onChange={(e) => setForm({ ...form, latitude: e.target.value })}
+                    className="erp-input font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="erp-label">Longitude</label>
+                  <input
+                    required
+                    value={form.longitude}
+                    onChange={(e) => setForm({ ...form, longitude: e.target.value })}
+                    className="erp-input font-mono"
+                  />
+                </div>
               </div>
               <div>
-                <label className="block text-xs text-slate-500 mb-1">Radius Toleransi (meter)</label>
+                <label className="erp-label">Radius Toleransi (Meter)</label>
                 <input
                   type="number"
                   min={20}
@@ -241,15 +267,21 @@ export function OfficesPage({ isHrAdmin }: { isHrAdmin: boolean }) {
                   required
                   value={form.radius_meters}
                   onChange={(e) => setForm({ ...form, radius_meters: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent"
+                  className="erp-input font-mono"
                 />
               </div>
-              <button
-                type="submit"
-                className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold"
-              >
-                Simpan Lokasi
-              </button>
+              <div className="pt-2 border-t border-slate-200 dark:border-slate-700 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowModal(false)}
+                  className="erp-btn-secondary"
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="erp-btn-primary">
+                  Save Site
+                </button>
+              </div>
             </form>
           </div>
         </div>
