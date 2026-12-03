@@ -3,7 +3,6 @@ use axum::{
     Json,
 };
 use chrono::{FixedOffset, Utc};
-use uuid::Uuid;
 
 use crate::{
     error::{AppError, AppResult},
@@ -15,9 +14,13 @@ use crate::{
     state::AppState,
 };
 
-fn jakarta_today() -> chrono::NaiveDate {
+fn jakarta_today() -> String {
     let wib = FixedOffset::east_opt(7 * 3600).unwrap();
-    Utc::now().with_timezone(&wib).date_naive()
+    Utc::now()
+        .with_timezone(&wib)
+        .date_naive()
+        .format("%Y-%m-%d")
+        .to_string()
 }
 
 #[utoipa::path(
@@ -51,7 +54,7 @@ pub async fn live_team_monitoring(
                 WHEN EXISTS(
                     SELECT 1 FROM leave_requests lr
                     WHERE lr.employee_id = e.id AND lr.status = 'approved'
-                      AND $2 BETWEEN lr.start_date AND lr.end_date
+                      AND ? BETWEEN lr.start_date AND lr.end_date
                 ) THEN 'on_leave'
                 WHEN ar.clock_in_at IS NOT NULL AND ar.status = 'late' THEN 'late'
                 WHEN ar.clock_in_at IS NOT NULL THEN 'present'
@@ -62,16 +65,17 @@ pub async fn live_team_monitoring(
             o.name AS office_name
         FROM employees e
         JOIN departments d ON d.id = e.department_id
-        LEFT JOIN attendance_records ar ON ar.employee_id = e.id AND ar.work_date = $2
+        LEFT JOIN attendance_records ar ON ar.employee_id = e.id AND ar.work_date = ?
         LEFT JOIN office_locations o ON o.id = COALESCE(ar.office_location_id, e.office_location_id)
-        WHERE e.is_active = TRUE
-          AND ($3 = 'hr_admin' OR e.manager_id = $1)
+        WHERE e.is_active = 1
+          AND (? = 'hr_admin' OR e.manager_id = ?)
         ORDER BY e.full_name ASC
         "#,
     )
-    .bind(auth.id)
-    .bind(today)
+    .bind(&today)
+    .bind(&today)
     .bind(&auth.role)
+    .bind(&auth.id)
     .fetch_all(&state.db)
     .await?;
 
@@ -114,21 +118,22 @@ pub async fn list_unified_approvals(
     let mut all_items: Vec<UnifiedApprovalItemDto> = Vec::new();
 
     // 1. Leaves
-    let leaves: Vec<(Uuid, String, String, String, String, String, String, chrono::DateTime<Utc>)> =
+    let leaves: Vec<(String, String, String, String, String, String, String, String)> =
         sqlx::query_as(
             r#"
             SELECT lr.id, e.full_name, e.employee_code, lt.name,
-                   CONCAT(lr.start_date::text, ' s/d ', lr.end_date::text, ' (', lr.total_days, ' hr)'),
+                   (lr.start_date || ' s/d ' || lr.end_date || ' (' || lr.total_days || ' hr)'),
                    lr.reason, lr.status, lr.created_at
             FROM leave_requests lr
             JOIN employees e ON e.id = lr.employee_id
             JOIN leave_types lt ON lt.id = lr.leave_type_id
-            WHERE lr.status = 'pending' AND lr.employee_id <> $1
-              AND ($2 = 'hr_admin' OR e.manager_id = $1)
+            WHERE lr.status = 'pending' AND lr.employee_id <> ?
+              AND (? = 'hr_admin' OR e.manager_id = ?)
             "#,
         )
-        .bind(auth.id)
+        .bind(&auth.id)
         .bind(&auth.role)
+        .bind(&auth.id)
         .fetch_all(&state.db)
         .await?;
 
@@ -147,20 +152,21 @@ pub async fn list_unified_approvals(
     }
 
     // 2. Overtime
-    let overtimes: Vec<(Uuid, String, String, String, String, String, chrono::DateTime<Utc>)> =
+    let overtimes: Vec<(String, String, String, String, String, String, String)> =
         sqlx::query_as(
             r#"
             SELECT o.id, e.full_name, e.employee_code,
-                   CONCAT(o.work_date::text, ' (', o.duration_minutes, ' menit)'),
+                   (o.work_date || ' (' || o.duration_minutes || ' menit)'),
                    o.reason, o.status, o.created_at
             FROM overtime_requests o
             JOIN employees e ON e.id = o.employee_id
-            WHERE o.status = 'pending' AND o.employee_id <> $1
-              AND ($2 = 'hr_admin' OR e.manager_id = $1)
+            WHERE o.status = 'pending' AND o.employee_id <> ?
+              AND (? = 'hr_admin' OR e.manager_id = ?)
             "#,
         )
-        .bind(auth.id)
+        .bind(&auth.id)
         .bind(&auth.role)
+        .bind(&auth.id)
         .fetch_all(&state.db)
         .await?;
 
@@ -179,19 +185,20 @@ pub async fn list_unified_approvals(
     }
 
     // 3. Reimbursements
-    let claims: Vec<(Uuid, String, String, String, f64, String, String, chrono::DateTime<Utc>)> =
+    let claims: Vec<(String, String, String, String, f64, String, String, String)> =
         sqlx::query_as(
             r#"
             SELECT r.id, e.full_name, e.employee_code, r.title, r.amount,
                    COALESCE(r.description, r.category), r.status, r.created_at
             FROM reimbursement_claims r
             JOIN employees e ON e.id = r.employee_id
-            WHERE r.status = 'pending' AND r.employee_id <> $1
-              AND ($2 = 'hr_admin' OR e.manager_id = $1)
+            WHERE r.status = 'pending' AND r.employee_id <> ?
+              AND (? = 'hr_admin' OR e.manager_id = ?)
             "#,
         )
-        .bind(auth.id)
+        .bind(&auth.id)
         .bind(&auth.role)
+        .bind(&auth.id)
         .fetch_all(&state.db)
         .await?;
 
@@ -210,19 +217,20 @@ pub async fn list_unified_approvals(
     }
 
     // 4. Loans
-    let loans: Vec<(Uuid, String, String, f64, i32, String, String, chrono::DateTime<Utc>)> =
+    let loans: Vec<(String, String, String, f64, i32, String, String, String)> =
         sqlx::query_as(
             r#"
             SELECT l.id, e.full_name, e.employee_code, l.amount, l.tenor_months,
                    l.reason, l.status, l.created_at
             FROM employee_loans l
             JOIN employees e ON e.id = l.employee_id
-            WHERE l.status = 'pending' AND l.employee_id <> $1
-              AND ($2 = 'hr_admin' OR e.manager_id = $1)
+            WHERE l.status = 'pending' AND l.employee_id <> ?
+              AND (? = 'hr_admin' OR e.manager_id = ?)
             "#,
         )
-        .bind(auth.id)
+        .bind(&auth.id)
         .bind(&auth.role)
+        .bind(&auth.id)
         .fetch_all(&state.db)
         .await?;
 
@@ -241,21 +249,22 @@ pub async fn list_unified_approvals(
     }
 
     // 5. Shift Swaps
-    let swaps: Vec<(Uuid, String, String, String, String, String, chrono::DateTime<Utc>)> =
+    let swaps: Vec<(String, String, String, String, String, String, String)> =
         sqlx::query_as(
             r#"
             SELECT s.id, r.full_name, r.employee_code,
-                   CONCAT('Tukar dgn ', t.full_name, ' tgl ', s.schedule_date::text),
+                   ('Tukar dgn ' || t.full_name || ' tgl ' || s.schedule_date),
                    s.reason, s.status, s.created_at
             FROM shift_swap_requests s
             JOIN employees r ON r.id = s.requester_id
             JOIN employees t ON t.id = s.target_employee_id
-            WHERE s.status = 'pending' AND s.requester_id <> $1
-              AND ($2 = 'hr_admin' OR r.manager_id = $1)
+            WHERE s.status = 'pending' AND s.requester_id <> ?
+              AND (? = 'hr_admin' OR r.manager_id = ?)
             "#,
         )
-        .bind(auth.id)
+        .bind(&auth.id)
         .bind(&auth.role)
+        .bind(&auth.id)
         .fetch_all(&state.db)
         .await?;
 
@@ -287,7 +296,7 @@ pub async fn list_unified_approvals(
 pub async fn decide_unified_approval(
     auth: AuthUser,
     State(state): State<AppState>,
-    Path((kind, id)): Path<(String, Uuid)>,
+    Path((kind, id)): Path<(String, String)>,
     Json(payload): Json<LeaveDecisionRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
     if !auth.is_manager_or_hr() {
@@ -301,20 +310,44 @@ pub async fn decide_unified_approval(
         ));
     }
 
-    let new_status = if action == "approve" {
-        "approved"
-    } else {
-        "rejected"
-    };
+    let new_status = if action == "approve" { "approved" } else { "rejected" };
     let rej_reason = if action == "reject" {
-        Some(
-            payload
-                .rejection_reason
-                .unwrap_or_else(|| "Ditolak oleh atasan".into()),
-        )
+        Some(payload.rejection_reason.unwrap_or_else(|| "Ditolak oleh atasan".into()))
     } else {
         None
     };
+
+    // If approving leave, also deduct leave balance cleanly inside transaction
+    if kind == "leave" && action == "approve" {
+        let mut tx = state.db.begin().await?;
+        let row: Option<(String, String, String, f64)> = sqlx::query_as(
+            "SELECT employee_id, leave_type_id, start_date, total_days FROM leave_requests WHERE id = ? AND status = 'pending'",
+        )
+        .bind(&id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        let (emp_id, lt_id, sdate, total_days) =
+            row.ok_or_else(|| AppError::NotFound("Pengajuan tidak ditemukan atau sudah diproses".into()))?;
+        let year: i32 = sdate.get(0..4).and_then(|s| s.parse().ok()).unwrap_or(2026);
+
+        sqlx::query("UPDATE leave_requests SET status = 'approved', approver_id = ?, approved_at = datetime('now'), updated_at = datetime('now') WHERE id = ?")
+            .bind(&auth.id)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+
+        sqlx::query("UPDATE leave_balances SET used_days = used_days + ?, updated_at = datetime('now') WHERE employee_id = ? AND leave_type_id = ? AND year = ?")
+            .bind(total_days)
+            .bind(&emp_id)
+            .bind(&lt_id)
+            .bind(year)
+            .execute(&mut *tx)
+            .await?;
+
+        tx.commit().await?;
+        return Ok(Json(serde_json::json!({ "id": id, "kind": kind, "status": "approved" })));
+    }
 
     let table = match kind.as_str() {
         "leave" => "leave_requests",
@@ -326,13 +359,13 @@ pub async fn decide_unified_approval(
     };
 
     let query_str = format!(
-        "UPDATE {table} SET status = $1, approver_id = $2, approved_at = NOW(), rejection_reason = $3 WHERE id = $4 AND status = 'pending'"
+        "UPDATE {table} SET status = ?, approver_id = ?, approved_at = datetime('now'), rejection_reason = ? WHERE id = ? AND status = 'pending'"
     );
     let res = sqlx::query(&query_str)
         .bind(new_status)
-        .bind(auth.id)
+        .bind(&auth.id)
         .bind(rej_reason)
-        .bind(id)
+        .bind(&id)
         .execute(&state.db)
         .await?;
 
@@ -358,7 +391,7 @@ pub async fn decide_unified_approval(
 pub async fn reset_employee_device(
     auth: AuthUser,
     State(state): State<AppState>,
-    Path(id): Path<Uuid>,
+    Path(id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
     if auth.role != "hr_admin" {
         return Err(AppError::Forbidden(
@@ -366,8 +399,8 @@ pub async fn reset_employee_device(
         ));
     }
 
-    sqlx::query("UPDATE employees SET bound_device_id = NULL, bound_device_name = NULL, updated_at = NOW() WHERE id = $1")
-        .bind(id)
+    sqlx::query("UPDATE employees SET bound_device_id = NULL, bound_device_name = NULL, updated_at = datetime('now') WHERE id = ?")
+        .bind(&id)
         .execute(&state.db)
         .await?;
 

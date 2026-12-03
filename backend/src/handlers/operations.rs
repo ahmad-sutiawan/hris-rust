@@ -10,7 +10,7 @@ use crate::{
     models::enterprise::{
         AnnouncementDto, ClientVisitDto, KpiTargetDto, UpdateKpiProgressRequest,
     },
-    services::storage::upload_object,
+    services::storage::save_local_file,
     state::AppState,
 };
 
@@ -31,7 +31,7 @@ pub async fn create_client_visit(
     let mut longitude: Option<f64> = None;
     let mut notes = String::new();
     let mut outcome = String::from("completed");
-    let mut photo: Option<(Vec<u8>, String)> = None;
+    let mut photo: Option<Vec<u8>> = None;
 
     while let Some(field) = multipart
         .next_field()
@@ -57,13 +57,12 @@ pub async fn create_client_visit(
                 }
             }
             "photo" => {
-                let ct = field.content_type().unwrap_or("image/jpeg").to_string();
                 let bytes = field
                     .bytes()
                     .await
                     .map_err(|e| AppError::BadRequest(format!("Gagal membaca foto kunjungan: {e}")))?;
                 if !bytes.is_empty() {
-                    photo = Some((bytes.to_vec(), ct));
+                    photo = Some(bytes.to_vec());
                 }
             }
             _ => {}
@@ -79,21 +78,22 @@ pub async fn create_client_visit(
         return Err(AppError::BadRequest("Catatan hasil kunjungan wajib diisi".into()));
     }
 
-    let photo_url = if let Some((bytes, ct)) = photo {
+    let photo_url = if let Some(bytes) = photo {
         let key = format!("visits/{}/{}.jpg", auth.id, Uuid::new_v4());
-        Some(upload_object(&state.s3, &state.config, &key, bytes, &ct).await?)
+        Some(save_local_file(&state.config, &key, bytes).await?)
     } else {
         None
     };
 
-    let dto: ClientVisitDto = sqlx::query_as(
+    let id = Uuid::new_v4().to_string();
+    sqlx::query(
         r#"
-        INSERT INTO client_visits (employee_id, client_name, client_address, latitude, longitude, photo_url, notes, outcome)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-        RETURNING id, employee_id, client_name, client_address, latitude, longitude, photo_url, notes, outcome, visited_at
+        INSERT INTO client_visits (id, employee_id, client_name, client_address, latitude, longitude, photo_url, notes, outcome)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         "#,
     )
-    .bind(auth.id)
+    .bind(&id)
+    .bind(&auth.id)
     .bind(&client_name)
     .bind(&client_address)
     .bind(latitude)
@@ -101,6 +101,13 @@ pub async fn create_client_visit(
     .bind(&photo_url)
     .bind(&notes)
     .bind(&outcome)
+    .execute(&state.db)
+    .await?;
+
+    let dto: ClientVisitDto = sqlx::query_as(
+        "SELECT id, employee_id, client_name, client_address, latitude, longitude, photo_url, notes, outcome, visited_at FROM client_visits WHERE id = ?",
+    )
+    .bind(&id)
     .fetch_one(&state.db)
     .await?;
 
@@ -122,11 +129,11 @@ pub async fn list_my_client_visits(
         SELECT id, employee_id, client_name, client_address, latitude, longitude,
                photo_url, notes, outcome, visited_at
         FROM client_visits
-        WHERE employee_id = $1
+        WHERE employee_id = ?
         ORDER BY visited_at DESC
         "#,
     )
-    .bind(auth.id)
+    .bind(&auth.id)
     .fetch_all(&state.db)
     .await?;
 
@@ -148,11 +155,11 @@ pub async fn list_my_kpis(
         SELECT id, employee_id, period, title, metric_unit, target_value,
                actual_value, weight_percent, status, updated_at
         FROM kpi_targets
-        WHERE employee_id = $1
+        WHERE employee_id = ?
         ORDER BY weight_percent DESC
         "#,
     )
-    .bind(auth.id)
+    .bind(&auth.id)
     .fetch_all(&state.db)
     .await?;
 
@@ -169,27 +176,36 @@ pub async fn list_my_kpis(
 pub async fn update_kpi_progress(
     auth: AuthUser,
     State(state): State<AppState>,
-    Path(id): Path<Uuid>,
+    Path(id): Path<String>,
     Json(payload): Json<UpdateKpiProgressRequest>,
 ) -> AppResult<Json<KpiTargetDto>> {
-    let updated: Option<KpiTargetDto> = sqlx::query_as(
+    let res = sqlx::query(
         r#"
         UPDATE kpi_targets
-        SET actual_value = $1,
-            status = CASE WHEN $1 >= target_value THEN 'achieved' ELSE 'on_track' END,
-            updated_at = NOW()
-        WHERE id = $2 AND employee_id = $3
-        RETURNING id, employee_id, period, title, metric_unit, target_value,
-                  actual_value, weight_percent, status, updated_at
+        SET actual_value = ?,
+            status = CASE WHEN ? >= target_value THEN 'achieved' ELSE 'on_track' END,
+            updated_at = datetime('now')
+        WHERE id = ? AND employee_id = ?
         "#,
     )
     .bind(payload.actual_value)
-    .bind(id)
-    .bind(auth.id)
-    .fetch_optional(&state.db)
+    .bind(payload.actual_value)
+    .bind(&id)
+    .bind(&auth.id)
+    .execute(&state.db)
     .await?;
 
-    let updated = updated.ok_or_else(|| AppError::NotFound("KPI tidak ditemukan".into()))?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound("KPI tidak ditemukan".into()));
+    }
+
+    let updated: KpiTargetDto = sqlx::query_as(
+        "SELECT id, employee_id, period, title, metric_unit, target_value, actual_value, weight_percent, status, updated_at FROM kpi_targets WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&state.db)
+    .await?;
+
     Ok(Json(updated))
 }
 

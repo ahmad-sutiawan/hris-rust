@@ -1,21 +1,13 @@
 pub mod enterprise;
 
-use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use utoipa::ToSchema;
-use uuid::Uuid;
-
-// ========================
-// Auth DTOs
-// ========================
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct LoginRequest {
-    /// Email or Employee Code (e.g., employee@hris.local or EMP-003)
     pub identifier: String,
     pub password: String,
-    /// Optional physical device ID for Device Binding
     pub device_id: Option<String>,
     pub device_name: Option<String>,
 }
@@ -36,7 +28,7 @@ pub struct AuthResponse {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AuthUserSummary {
-    pub id: Uuid,
+    pub id: String,
     pub employee_code: String,
     pub email: String,
     pub full_name: String,
@@ -47,13 +39,9 @@ pub struct AuthUserSummary {
     pub avatar_url: Option<String>,
 }
 
-// ========================
-// Master Data DTOs
-// ========================
-
 #[derive(Debug, Serialize, FromRow, ToSchema)]
 pub struct DepartmentDto {
-    pub id: Uuid,
+    pub id: String,
     pub code: String,
     pub name: String,
     pub description: Option<String>,
@@ -61,7 +49,7 @@ pub struct DepartmentDto {
 
 #[derive(Debug, Clone, Serialize, FromRow, ToSchema)]
 pub struct OfficeLocationDto {
-    pub id: Uuid,
+    pub id: String,
     pub name: String,
     pub address: String,
     pub latitude: f64,
@@ -72,16 +60,12 @@ pub struct OfficeLocationDto {
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
 pub struct WorkShiftDto {
-    pub id: Uuid,
+    pub id: String,
     pub name: String,
-    pub start_time: NaiveTime,
-    pub end_time: NaiveTime,
+    pub start_time: String,
+    pub end_time: String,
     pub late_tolerance_minutes: i32,
 }
-
-// ========================
-// Attendance DTOs
-// ========================
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct ValidateLocationRequest {
@@ -89,7 +73,7 @@ pub struct ValidateLocationRequest {
     pub longitude: f64,
     pub accuracy_meters: Option<f64>,
     pub is_mock_location: Option<bool>,
-    pub office_location_id: Option<Uuid>,
+    pub office_location_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -105,18 +89,18 @@ pub struct ValidateLocationResponse {
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
 pub struct AttendanceRecordDto {
-    pub id: Uuid,
-    pub employee_id: Uuid,
-    pub work_date: NaiveDate,
-    pub office_location_id: Option<Uuid>,
+    pub id: String,
+    pub employee_id: String,
+    pub work_date: String,
+    pub office_location_id: Option<String>,
     pub office_name: Option<String>,
-    pub clock_in_at: Option<DateTime<Utc>>,
+    pub clock_in_at: Option<String>,
     pub clock_in_lat: Option<f64>,
     pub clock_in_lng: Option<f64>,
     pub clock_in_distance_meters: Option<f64>,
     pub clock_in_selfie_url: Option<String>,
     pub clock_in_smile_score: Option<f64>,
-    pub clock_out_at: Option<DateTime<Utc>>,
+    pub clock_out_at: Option<String>,
     pub clock_out_lat: Option<f64>,
     pub clock_out_lng: Option<f64>,
     pub clock_out_distance_meters: Option<f64>,
@@ -125,12 +109,12 @@ pub struct AttendanceRecordDto {
     pub status: String,
     pub notes: Option<String>,
     pub work_duration_minutes: Option<i32>,
-    pub is_offline_sync: Option<bool>,
+    pub is_offline_sync: bool,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct TodayAttendanceResponse {
-    pub work_date: NaiveDate,
+    pub work_date: String,
     pub shift: WorkShiftDto,
     pub assigned_office: OfficeLocationDto,
     pub record: Option<AttendanceRecordDto>,
@@ -153,13 +137,9 @@ pub struct AttendanceHistoryResponse {
     pub records: Vec<AttendanceRecordDto>,
 }
 
-// ========================
-// Leave DTOs
-// ========================
-
 #[derive(Debug, Serialize, FromRow, ToSchema)]
 pub struct LeaveTypeDto {
-    pub id: Uuid,
+    pub id: String,
     pub code: String,
     pub name: String,
     pub description: Option<String>,
@@ -170,8 +150,8 @@ pub struct LeaveTypeDto {
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
 pub struct LeaveBalanceDto {
-    pub id: Uuid,
-    pub leave_type_id: Uuid,
+    pub id: String,
+    pub leave_type_id: String,
     pub leave_type_code: String,
     pub leave_type_name: String,
     pub year: i32,
@@ -184,51 +164,46 @@ pub struct LeaveBalanceDto {
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
 pub struct LeaveRequestDto {
-    pub id: Uuid,
-    pub employee_id: Uuid,
+    pub id: String,
+    pub employee_id: String,
     pub employee_name: String,
     pub employee_code: String,
     pub employee_job_title: String,
     pub employee_avatar_url: Option<String>,
-    pub leave_type_id: Uuid,
+    pub leave_type_id: String,
     pub leave_type_code: String,
     pub leave_type_name: String,
-    pub start_date: NaiveDate,
-    pub end_date: NaiveDate,
+    pub start_date: String,
+    pub end_date: String,
     pub total_days: f64,
     pub is_half_day: bool,
     pub reason: String,
     pub attachment_url: Option<String>,
     pub status: String,
     pub approver_name: Option<String>,
-    pub approved_at: Option<DateTime<Utc>>,
+    pub approved_at: Option<String>,
     pub rejection_reason: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: String,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct LeaveDecisionRequest {
-    /// "approve" or "reject"
     pub action: String,
     pub rejection_reason: Option<String>,
 }
 
-// ========================
-// Employee Directory & Profile DTOs
-// ========================
-
 #[derive(Debug, Serialize, FromRow, ToSchema)]
 pub struct EmployeeDirectoryItemDto {
-    pub id: Uuid,
+    pub id: String,
     pub employee_code: String,
     pub full_name: String,
     pub email: String,
     pub phone: Option<String>,
     pub avatar_url: Option<String>,
     pub job_title: String,
-    pub department_id: Uuid,
+    pub department_id: String,
     pub department_name: String,
-    pub office_location_id: Uuid,
+    pub office_location_id: String,
     pub office_name: String,
     pub employment_status: String,
     pub is_present_today: bool,
@@ -245,7 +220,7 @@ pub struct PaginatedEmployeesResponse {
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
 pub struct EmployeePublicDetailDto {
-    pub id: Uuid,
+    pub id: String,
     pub employee_code: String,
     pub full_name: String,
     pub email: String,
@@ -258,13 +233,13 @@ pub struct EmployeePublicDetailDto {
     pub manager_name: Option<String>,
     pub manager_job_title: Option<String>,
     pub employment_status: String,
-    pub join_date: NaiveDate,
+    pub join_date: String,
     pub is_present_today: bool,
 }
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
 pub struct PersonalProfileDto {
-    pub id: Uuid,
+    pub id: String,
     pub employee_code: String,
     pub email: String,
     pub role: String,
@@ -276,12 +251,12 @@ pub struct PersonalProfileDto {
     pub office_name: String,
     pub office_address: String,
     pub shift_name: String,
-    pub shift_start_time: NaiveTime,
-    pub shift_end_time: NaiveTime,
+    pub shift_start_time: String,
+    pub shift_end_time: String,
     pub manager_name: Option<String>,
     pub employment_status: String,
-    pub join_date: NaiveDate,
-    pub date_of_birth: Option<NaiveDate>,
+    pub join_date: String,
+    pub date_of_birth: Option<String>,
     pub gender: Option<String>,
     pub address: Option<String>,
     pub emergency_contact_name: Option<String>,
@@ -292,7 +267,7 @@ pub struct PersonalProfileDto {
 pub struct UpdateProfileRequest {
     pub phone: Option<String>,
     pub address: Option<String>,
-    pub date_of_birth: Option<NaiveDate>,
+    pub date_of_birth: Option<String>,
     pub gender: Option<String>,
     pub emergency_contact_name: Option<String>,
     pub emergency_contact_phone: Option<String>,

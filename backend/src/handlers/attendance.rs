@@ -2,7 +2,7 @@ use axum::{
     extract::{Multipart, Query, State},
     Json,
 };
-use chrono::{Datelike, FixedOffset, NaiveDate, NaiveTime, Utc};
+use chrono::{DateTime, Datelike, FixedOffset, NaiveTime, Utc};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -14,18 +14,16 @@ use crate::{
         AttendanceHistoryResponse, AttendanceRecordDto, AttendanceSummaryDto, OfficeLocationDto,
         TodayAttendanceResponse, ValidateLocationRequest, ValidateLocationResponse, WorkShiftDto,
     },
-    services::{geo::find_nearest_office, storage::upload_object},
+    services::{geo::find_nearest_office, storage::save_local_file},
     state::AppState,
 };
 
 #[derive(Debug, Deserialize)]
 pub struct HistoryQuery {
-    /// Format YYYY-MM, defaults to current month
     pub month: Option<String>,
 }
 
-/// Helper: Jakarta local date/time (UTC+7) for Indonesia HRIS standard work_date
-fn jakarta_now() -> chrono::DateTime<FixedOffset> {
+fn jakarta_now() -> DateTime<FixedOffset> {
     let wib = FixedOffset::east_opt(7 * 3600).unwrap();
     Utc::now().with_timezone(&wib)
 }
@@ -41,16 +39,10 @@ pub async fn list_offices(
     State(state): State<AppState>,
 ) -> AppResult<Json<Vec<OfficeLocationDto>>> {
     let offices: Vec<OfficeLocationDto> = sqlx::query_as(
-        r#"
-        SELECT id, name, address, latitude, longitude, radius_meters, is_active
-        FROM office_locations
-        WHERE is_active = TRUE
-        ORDER BY name ASC
-        "#,
+        "SELECT id, name, address, latitude, longitude, radius_meters, is_active FROM office_locations WHERE is_active = 1 ORDER BY name ASC",
     )
     .fetch_all(&state.db)
     .await?;
-
     Ok(Json(offices))
 }
 
@@ -64,36 +56,34 @@ pub async fn get_today(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> AppResult<Json<TodayAttendanceResponse>> {
-    let today = jakarta_now().date_naive();
+    let today = jakarta_now().date_naive().format("%Y-%m-%d").to_string();
 
     let shift: WorkShiftDto = sqlx::query_as(
         r#"
         SELECT ws.id, ws.name, ws.start_time, ws.end_time, ws.late_tolerance_minutes
-        FROM employees e
-        JOIN work_shifts ws ON ws.id = e.shift_id
-        WHERE e.id = $1
+        FROM employees e JOIN work_shifts ws ON ws.id = e.shift_id
+        WHERE e.id = ?
         "#,
     )
-    .bind(auth.id)
+    .bind(&auth.id)
     .fetch_one(&state.db)
     .await?;
 
     let assigned_office: OfficeLocationDto = sqlx::query_as(
         r#"
         SELECT o.id, o.name, o.address, o.latitude, o.longitude, o.radius_meters, o.is_active
-        FROM employees e
-        JOIN office_locations o ON o.id = e.office_location_id
-        WHERE e.id = $1
+        FROM employees e JOIN office_locations o ON o.id = e.office_location_id
+        WHERE e.id = ?
         "#,
     )
-    .bind(auth.id)
+    .bind(&auth.id)
     .fetch_one(&state.db)
     .await?;
 
-    let record = fetch_attendance_by_date(&state, auth.id, today).await?;
-    let can_clock_in = record.as_ref().and_then(|r| r.clock_in_at).is_none();
-    let can_clock_out = record.as_ref().and_then(|r| r.clock_in_at).is_some()
-        && record.as_ref().and_then(|r| r.clock_out_at).is_none();
+    let record = fetch_attendance_by_date(&state, &auth.id, &today).await?;
+    let can_clock_in = record.as_ref().and_then(|r| r.clock_in_at.as_ref()).is_none();
+    let can_clock_out = record.as_ref().and_then(|r| r.clock_in_at.as_ref()).is_some()
+        && record.as_ref().and_then(|r| r.clock_out_at.as_ref()).is_none();
 
     Ok(Json(TodayAttendanceResponse {
         work_date: today,
@@ -117,27 +107,24 @@ pub async fn validate_location(
     State(state): State<AppState>,
     Json(payload): Json<ValidateLocationRequest>,
 ) -> AppResult<Json<ValidateLocationResponse>> {
-    let offices: Vec<OfficeLocationDto> = if let Some(office_id) = payload.office_location_id {
+    let offices: Vec<OfficeLocationDto> = if let Some(ref office_id) = payload.office_location_id {
         sqlx::query_as(
-            "SELECT id, name, address, latitude, longitude, radius_meters, is_active FROM office_locations WHERE id = $1 AND is_active = TRUE",
+            "SELECT id, name, address, latitude, longitude, radius_meters, is_active FROM office_locations WHERE id = ? AND is_active = 1",
         )
         .bind(office_id)
         .fetch_all(&state.db)
         .await?
     } else {
         sqlx::query_as(
-            "SELECT id, name, address, latitude, longitude, radius_meters, is_active FROM office_locations WHERE is_active = TRUE",
+            "SELECT id, name, address, latitude, longitude, radius_meters, is_active FROM office_locations WHERE is_active = 1",
         )
         .fetch_all(&state.db)
         .await?
     };
 
-    let (nearest_office, distance_meters) = find_nearest_office(
-        payload.latitude,
-        payload.longitude,
-        &offices,
-    )
-    .ok_or_else(|| AppError::NotFound("Lokasi kantor aktif tidak ditemukan".into()))?;
+    let (nearest_office, distance_meters) =
+        find_nearest_office(payload.latitude, payload.longitude, &offices)
+            .ok_or_else(|| AppError::NotFound("Lokasi kantor aktif tidak ditemukan".into()))?;
 
     let is_mock = payload.is_mock_location.unwrap_or(false);
     let poor_accuracy = payload.accuracy_meters.map(|a| a > 150.0).unwrap_or(false);
@@ -218,67 +205,52 @@ async fn parse_attendance_multipart(mut multipart: Multipart) -> AppResult<Parse
     {
         let name = field.name().unwrap_or_default().to_string();
         match name.as_str() {
-            "latitude" => {
-                let text = field.text().await.unwrap_or_default();
-                latitude = text.parse().ok();
-            }
-            "longitude" => {
-                let text = field.text().await.unwrap_or_default();
-                longitude = text.parse().ok();
-            }
-            "accuracy" => {
-                let text = field.text().await.unwrap_or_default();
-                accuracy = text.parse().unwrap_or(0.0);
-            }
-            "smile_score" => {
-                let text = field.text().await.unwrap_or_default();
-                smile_score = text.parse().ok();
-            }
+            "latitude" => latitude = field.text().await.unwrap_or_default().parse().ok(),
+            "longitude" => longitude = field.text().await.unwrap_or_default().parse().ok(),
+            "accuracy" => accuracy = field.text().await.unwrap_or_default().parse().unwrap_or(0.0),
+            "smile_score" => smile_score = field.text().await.unwrap_or_default().parse().ok(),
             "blink_verified" => {
-                let text = field.text().await.unwrap_or_default();
-                blink_verified = text == "true" || text == "1";
+                let t = field.text().await.unwrap_or_default();
+                blink_verified = t == "true" || t == "1";
             }
             "head_turn_verified" => {
-                let text = field.text().await.unwrap_or_default();
-                head_turn_verified = text == "true" || text == "1";
+                let t = field.text().await.unwrap_or_default();
+                head_turn_verified = t == "true" || t == "1";
+            }
+            "face_detected" => {
+                let t = field.text().await.unwrap_or_default();
+                face_detected = t == "true" || t == "1";
+            }
+            "face_count" => face_count = field.text().await.unwrap_or_default().parse().unwrap_or(0),
+            "is_mock_location" => {
+                let t = field.text().await.unwrap_or_default();
+                is_mock_location = t == "true" || t == "1";
             }
             "is_rooted_device" => {
-                let text = field.text().await.unwrap_or_default();
-                is_rooted_device = text == "true" || text == "1";
+                let t = field.text().await.unwrap_or_default();
+                is_rooted_device = t == "true" || t == "1";
             }
             "device_id" => {
-                let text = field.text().await.unwrap_or_default();
-                if !text.trim().is_empty() {
-                    device_id = Some(text.trim().to_string());
+                let t = field.text().await.unwrap_or_default();
+                if !t.trim().is_empty() {
+                    device_id = Some(t.trim().to_string());
                 }
             }
             "wifi_bssid" => {
-                let text = field.text().await.unwrap_or_default();
-                if !text.trim().is_empty() {
-                    wifi_bssid = Some(text.trim().to_lowercase());
+                let t = field.text().await.unwrap_or_default();
+                if !t.trim().is_empty() {
+                    wifi_bssid = Some(t.trim().to_lowercase());
                 }
             }
-            "face_detected" => {
-                let text = field.text().await.unwrap_or_default();
-                face_detected = text == "true" || text == "1";
-            }
-            "face_count" => {
-                let text = field.text().await.unwrap_or_default();
-                face_count = text.parse().unwrap_or(0);
-            }
-            "is_mock_location" => {
-                let text = field.text().await.unwrap_or_default();
-                is_mock_location = text == "true" || text == "1";
-            }
             "notes" => {
-                let text = field.text().await.unwrap_or_default();
-                if !text.trim().is_empty() {
-                    notes = Some(text.trim().to_string());
+                let t = field.text().await.unwrap_or_default();
+                if !t.trim().is_empty() {
+                    notes = Some(t.trim().to_string());
                 }
             }
             "face_metadata" => {
-                let text = field.text().await.unwrap_or_default();
-                if let Ok(parsed) = serde_json::from_str(&text) {
+                let t = field.text().await.unwrap_or_default();
+                if let Ok(parsed) = serde_json::from_str(&t) {
                     face_metadata = parsed;
                 }
             }
@@ -291,9 +263,7 @@ async fn parse_attendance_multipart(mut multipart: Multipart) -> AppResult<Parse
                     .await
                     .map_err(|e| AppError::BadRequest(format!("Gagal membaca file selfie: {e}")))?;
                 if data.len() > 8 * 1024 * 1024 {
-                    return Err(AppError::BadRequest(
-                        "Ukuran foto selfie maksimal 8MB".into(),
-                    ));
+                    return Err(AppError::BadRequest("Ukuran foto selfie maksimal 8MB".into()));
                 }
                 selfie_bytes = Some(data.to_vec());
             }
@@ -302,13 +272,9 @@ async fn parse_attendance_multipart(mut multipart: Multipart) -> AppResult<Parse
     }
 
     let latitude = latitude.ok_or_else(|| AppError::BadRequest("latitude wajib diisi".into()))?;
-    let longitude =
-        longitude.ok_or_else(|| AppError::BadRequest("longitude wajib diisi".into()))?;
-    let smile_score =
-        smile_score.ok_or_else(|| AppError::BadRequest("smile_score wajib diisi".into()))?;
-    let selfie_bytes =
-        selfie_bytes.ok_or_else(|| AppError::BadRequest("Foto selfie wajib diunggah".into()))?;
-
+    let longitude = longitude.ok_or_else(|| AppError::BadRequest("longitude wajib diisi".into()))?;
+    let smile_score = smile_score.ok_or_else(|| AppError::BadRequest("smile_score wajib diisi".into()))?;
+    let selfie_bytes = selfie_bytes.ok_or_else(|| AppError::BadRequest("Foto selfie wajib diunggah".into()))?;
     if selfie_bytes.is_empty() {
         return Err(AppError::BadRequest("File selfie tidak boleh kosong".into()));
     }
@@ -337,7 +303,6 @@ async fn validate_attendance_security(
     state: &AppState,
     payload: &ParsedAttendancePayload,
 ) -> AppResult<(OfficeLocationDto, f64)> {
-    // 1. Anti-Mock GPS & Anti-Root/Jailbreak
     if payload.is_mock_location {
         return Err(AppError::unprocessable(
             "MOCK_LOCATION_DETECTED",
@@ -350,8 +315,6 @@ async fn validate_attendance_security(
             "Perangkat yang di-root atau di-jailbreak tidak diizinkan melakukan absensi.",
         ));
     }
-
-    // 2. Face Detection & Active Liveness Check (Blink / Head Turn + Smile)
     if !payload.face_detected || payload.face_count != 1 {
         return Err(AppError::unprocessable(
             "INVALID_FACE_DETECTION",
@@ -364,8 +327,6 @@ async fn validate_attendance_security(
             "Verifikasi liveness aktif (kedipan mata atau gerakan kepala) belum terpenuhi.",
         ));
     }
-
-    // 3. Smile Liveness Check
     if payload.smile_score < state.config.min_smile_score {
         return Err(AppError::unprocessable_with_details(
             "SMILE_LIVENESS_FAILED",
@@ -377,9 +338,8 @@ async fn validate_attendance_security(
         ));
     }
 
-    // 4. Geo-Radius Haversine Check
     let offices: Vec<OfficeLocationDto> = sqlx::query_as(
-        "SELECT id, name, address, latitude, longitude, radius_meters, is_active FROM office_locations WHERE is_active = TRUE",
+        "SELECT id, name, address, latitude, longitude, radius_meters, is_active FROM office_locations WHERE is_active = 1",
     )
     .fetch_all(&state.db)
     .await?;
@@ -421,57 +381,29 @@ pub async fn clock_in(
     let (office, distance_meters) = validate_attendance_security(&state, &payload).await?;
 
     let now_local = jakarta_now();
-    let today = now_local.date_naive();
-    let now_utc = Utc::now();
+    let today = now_local.date_naive().format("%Y-%m-%d").to_string();
+    let now_utc = Utc::now().to_rfc3339();
 
-    if let Some(existing) = fetch_attendance_by_date(&state, auth.id, today).await? {
+    if let Some(existing) = fetch_attendance_by_date(&state, &auth.id, &today).await? {
         if existing.clock_in_at.is_some() {
-            return Err(AppError::Conflict(
-                "Anda sudah melakukan Clock In hari ini".into(),
-            ));
+            return Err(AppError::Conflict("Anda sudah melakukan Clock In hari ini".into()));
         }
     }
 
-    // Determine on_time vs late based on employee shift
     let shift: WorkShiftDto = sqlx::query_as(
-        r#"
-        SELECT ws.id, ws.name, ws.start_time, ws.end_time, ws.late_tolerance_minutes
-        FROM employees e
-        JOIN work_shifts ws ON ws.id = e.shift_id
-        WHERE e.id = $1
-        "#,
+        "SELECT ws.id, ws.name, ws.start_time, ws.end_time, ws.late_tolerance_minutes FROM employees e JOIN work_shifts ws ON ws.id = e.shift_id WHERE e.id = ?",
     )
-    .bind(auth.id)
+    .bind(&auth.id)
     .fetch_one(&state.db)
     .await?;
 
-    let status = compute_clock_in_status(
-        now_local.time(),
-        shift.start_time,
-        shift.late_tolerance_minutes,
-    );
+    let shift_start = NaiveTime::parse_from_str(&shift.start_time, "%H:%M:%S")
+        .unwrap_or_else(|_| NaiveTime::from_hms_opt(9, 0, 0).unwrap());
+    let status = compute_clock_in_status(now_local.time(), shift_start, shift.late_tolerance_minutes);
 
-    // Upload selfie to MinIO/S3
-    let ext = if payload.selfie_content_type.contains("png") {
-        "png"
-    } else {
-        "jpg"
-    };
-    let object_key = format!(
-        "attendance/{}/{}_in_{}.{}",
-        auth.id,
-        today,
-        Uuid::new_v4(),
-        ext
-    );
-    let selfie_url = upload_object(
-        &state.s3,
-        &state.config,
-        &object_key,
-        payload.selfie_bytes,
-        &payload.selfie_content_type,
-    )
-    .await?;
+    let ext = if payload.selfie_content_type.contains("png") { "png" } else { "jpg" };
+    let key = format!("attendance/{}/{}_in_{}.{}", auth.id, today, Uuid::new_v4(), ext);
+    let selfie_url = save_local_file(&state.config, &key, payload.selfie_bytes).await?;
 
     let metadata = serde_json::json!({
         "clock_in": {
@@ -484,23 +416,26 @@ pub async fn clock_in(
             "wifi_bssid": payload.wifi_bssid,
             "client_metadata": payload.face_metadata
         }
-    });
+    })
+    .to_string();
 
+    let id = Uuid::new_v4().to_string();
     sqlx::query(
         r#"
         INSERT INTO attendance_records (
-            employee_id, work_date, office_location_id,
+            id, employee_id, work_date, office_location_id,
             clock_in_at, clock_in_lat, clock_in_lng, clock_in_accuracy,
             clock_in_distance_meters, clock_in_selfie_url, clock_in_smile_score,
             clock_in_is_mock, is_rooted_device, device_id, wifi_bssid,
             status, notes, face_metadata
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         "#,
     )
-    .bind(auth.id)
-    .bind(today)
-    .bind(office.id)
-    .bind(now_utc)
+    .bind(&id)
+    .bind(&auth.id)
+    .bind(&today)
+    .bind(&office.id)
+    .bind(&now_utc)
     .bind(payload.latitude)
     .bind(payload.longitude)
     .bind(payload.accuracy)
@@ -517,10 +452,9 @@ pub async fn clock_in(
     .execute(&state.db)
     .await?;
 
-    let record = fetch_attendance_by_date(&state, auth.id, today)
+    let record = fetch_attendance_by_date(&state, &auth.id, &today)
         .await?
-        .ok_or_else(|| AppError::Internal(anyhow::anyhow!("Failed to reload attendance record")))?;
-
+        .ok_or_else(|| AppError::Internal(anyhow::anyhow!("Failed to reload attendance")))?;
     Ok(Json(record))
 }
 
@@ -538,75 +472,39 @@ pub async fn clock_out(
     let payload = parse_attendance_multipart(multipart).await?;
     let (_office, distance_meters) = validate_attendance_security(&state, &payload).await?;
 
-    let now_local = jakarta_now();
-    let today = now_local.date_naive();
+    let today = jakarta_now().date_naive().format("%Y-%m-%d").to_string();
     let now_utc = Utc::now();
+    let now_utc_str = now_utc.to_rfc3339();
 
-    let existing = fetch_attendance_by_date(&state, auth.id, today)
+    let existing = fetch_attendance_by_date(&state, &auth.id, &today)
         .await?
-        .ok_or_else(|| {
-            AppError::BadRequest("Anda belum melakukan Clock In hari ini".into())
-        })?;
-
+        .ok_or_else(|| AppError::BadRequest("Anda belum melakukan Clock In hari ini".into()))?;
     if existing.clock_out_at.is_some() {
-        return Err(AppError::Conflict(
-            "Anda sudah melakukan Clock Out hari ini".into(),
-        ));
+        return Err(AppError::Conflict("Anda sudah melakukan Clock Out hari ini".into()));
     }
 
-    let ext = if payload.selfie_content_type.contains("png") {
-        "png"
-    } else {
-        "jpg"
-    };
-    let object_key = format!(
-        "attendance/{}/{}_out_{}.{}",
-        auth.id,
-        today,
-        Uuid::new_v4(),
-        ext
-    );
-    let selfie_url = upload_object(
-        &state.s3,
-        &state.config,
-        &object_key,
-        payload.selfie_bytes,
-        &payload.selfie_content_type,
-    )
-    .await?;
-
-    let clock_out_meta = serde_json::json!({
-        "clock_out": {
-            "face_detected": payload.face_detected,
-            "face_count": payload.face_count,
-            "smile_score": payload.smile_score,
-            "client_metadata": payload.face_metadata
-        }
-    });
+    let ext = if payload.selfie_content_type.contains("png") { "png" } else { "jpg" };
+    let key = format!("attendance/{}/{}_out_{}.{}", auth.id, today, Uuid::new_v4(), ext);
+    let selfie_url = save_local_file(&state.config, &key, payload.selfie_bytes).await?;
 
     let work_duration_minutes = existing
         .clock_in_at
-        .map(|in_at| (now_utc - in_at).num_minutes().max(0) as i32);
+        .as_deref()
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|in_at| (now_utc - in_at.with_timezone(&Utc)).num_minutes().max(0) as i32);
 
     sqlx::query(
         r#"
         UPDATE attendance_records
-        SET
-            clock_out_at = $1,
-            clock_out_lat = $2,
-            clock_out_lng = $3,
-            clock_out_accuracy = $4,
-            clock_out_distance_meters = $5,
-            clock_out_selfie_url = $6,
-            clock_out_smile_score = $7,
-            clock_out_is_mock = $8,
-            work_duration_minutes = $9,
-            face_metadata = face_metadata || $10::jsonb,
-            updated_at = NOW()
-        WHERE id = $11
+        SET clock_out_at = ?, clock_out_lat = ?, clock_out_lng = ?,
+            clock_out_accuracy = ?, clock_out_distance_meters = ?,
+            clock_out_selfie_url = ?, clock_out_smile_score = ?,
+            clock_out_is_mock = ?, work_duration_minutes = ?,
+            updated_at = datetime('now')
+        WHERE id = ?
         "#,
     )
-    .bind(now_utc)
+    .bind(&now_utc_str)
     .bind(payload.latitude)
     .bind(payload.longitude)
     .bind(payload.accuracy)
@@ -615,15 +513,13 @@ pub async fn clock_out(
     .bind(payload.smile_score)
     .bind(payload.is_mock_location)
     .bind(work_duration_minutes)
-    .bind(&clock_out_meta)
-    .bind(existing.id)
+    .bind(&existing.id)
     .execute(&state.db)
     .await?;
 
-    let record = fetch_attendance_by_date(&state, auth.id, today)
+    let record = fetch_attendance_by_date(&state, &auth.id, &today)
         .await?
-        .ok_or_else(|| AppError::Internal(anyhow::anyhow!("Failed to reload attendance record")))?;
-
+        .ok_or_else(|| AppError::Internal(anyhow::anyhow!("Failed to reload attendance")))?;
     Ok(Json(record))
 }
 
@@ -642,27 +538,7 @@ pub async fn get_history(
     let month_str = query
         .month
         .unwrap_or_else(|| format!("{:04}-{:02}", now_local.year(), now_local.month()));
-
-    let parts: Vec<&str> = month_str.split('-').collect();
-    if parts.len() != 2 {
-        return Err(AppError::BadRequest(
-            "Format month harus YYYY-MM (contoh: 2026-12)".into(),
-        ));
-    }
-    let year: i32 = parts[0]
-        .parse()
-        .map_err(|_| AppError::BadRequest("Tahun tidak valid".into()))?;
-    let month: u32 = parts[1]
-        .parse()
-        .map_err(|_| AppError::BadRequest("Bulan tidak valid".into()))?;
-
-    let start_date = NaiveDate::from_ymd_opt(year, month, 1)
-        .ok_or_else(|| AppError::BadRequest("Tanggal awal bulan tidak valid".into()))?;
-    let end_date = if month == 12 {
-        NaiveDate::from_ymd_opt(year + 1, 1, 1).unwrap()
-    } else {
-        NaiveDate::from_ymd_opt(year, month + 1, 1).unwrap()
-    };
+    let prefix = format!("{month_str}%");
 
     let records: Vec<AttendanceRecordDto> = sqlx::query_as(
         r#"
@@ -676,13 +552,12 @@ pub async fn get_history(
             ar.status, ar.notes, ar.work_duration_minutes, ar.is_offline_sync
         FROM attendance_records ar
         LEFT JOIN office_locations o ON o.id = ar.office_location_id
-        WHERE ar.employee_id = $1 AND ar.work_date >= $2 AND ar.work_date < $3
+        WHERE ar.employee_id = ? AND ar.work_date LIKE ?
         ORDER BY ar.work_date DESC
         "#,
     )
-    .bind(auth.id)
-    .bind(start_date)
-    .bind(end_date)
+    .bind(&auth.id)
+    .bind(&prefix)
     .fetch_all(&state.db)
     .await?;
 
@@ -703,34 +578,6 @@ pub async fn get_history(
     }))
 }
 
-async fn fetch_attendance_by_date(
-    state: &AppState,
-    employee_id: Uuid,
-    work_date: NaiveDate,
-) -> AppResult<Option<AttendanceRecordDto>> {
-    let record: Option<AttendanceRecordDto> = sqlx::query_as(
-        r#"
-        SELECT
-            ar.id, ar.employee_id, ar.work_date, ar.office_location_id,
-            o.name AS office_name,
-            ar.clock_in_at, ar.clock_in_lat, ar.clock_in_lng,
-            ar.clock_in_distance_meters, ar.clock_in_selfie_url, ar.clock_in_smile_score,
-            ar.clock_out_at, ar.clock_out_lat, ar.clock_out_lng,
-            ar.clock_out_distance_meters, ar.clock_out_selfie_url, ar.clock_out_smile_score,
-            ar.status, ar.notes, ar.work_duration_minutes, ar.is_offline_sync
-        FROM attendance_records ar
-        LEFT JOIN office_locations o ON o.id = ar.office_location_id
-        WHERE ar.employee_id = $1 AND ar.work_date = $2
-        "#,
-    )
-    .bind(employee_id)
-    .bind(work_date)
-    .fetch_optional(&state.db)
-    .await?;
-
-    Ok(record)
-}
-
 #[utoipa::path(
     post,
     path = "/api/v1/attendance/sync-offline",
@@ -744,7 +591,7 @@ pub async fn sync_offline(
     Json(req): Json<OfflineSyncRequest>,
 ) -> AppResult<Json<OfflineSyncResponse>> {
     let offices: Vec<OfficeLocationDto> = sqlx::query_as(
-        "SELECT id, name, address, latitude, longitude, radius_meters, is_active FROM office_locations WHERE is_active = TRUE",
+        "SELECT id, name, address, latitude, longitude, radius_meters, is_active FROM office_locations WHERE is_active = 1",
     )
     .fetch_all(&state.db)
     .await?;
@@ -772,7 +619,6 @@ pub async fn sync_offline(
             });
             continue;
         }
-
         let Some((office, dist)) = find_nearest_office(item.latitude, item.longitude, &offices) else {
             results.push(OfflineSyncResultItem {
                 offline_id: item.offline_id,
@@ -781,7 +627,6 @@ pub async fn sync_offline(
             });
             continue;
         };
-
         if state.config.strict_radius_enforcement && dist > office.radius_meters {
             results.push(OfflineSyncResultItem {
                 offline_id: item.offline_id,
@@ -791,9 +636,13 @@ pub async fn sync_offline(
             continue;
         }
 
-        let work_date = item.client_captured_at.with_timezone(&wib).date_naive();
-        let existing_offline: Option<(Uuid,)> =
-            sqlx::query_as("SELECT id FROM attendance_records WHERE offline_id = $1")
+        let captured_dt = DateTime::parse_from_rfc3339(&item.client_captured_at)
+            .map(|d| d.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+        let work_date = captured_dt.with_timezone(&wib).date_naive().format("%Y-%m-%d").to_string();
+
+        let existing_offline: Option<(String,)> =
+            sqlx::query_as("SELECT id FROM attendance_records WHERE offline_id = ?")
                 .bind(&item.offline_id)
                 .fetch_optional(&state.db)
                 .await?;
@@ -807,29 +656,30 @@ pub async fn sync_offline(
         }
 
         if item.action == "clock_in" {
+            let new_id = Uuid::new_v4().to_string();
             let res = sqlx::query(
                 r#"
-                INSERT INTO attendance_records (
-                    employee_id, work_date, office_location_id,
+                INSERT OR IGNORE INTO attendance_records (
+                    id, employee_id, work_date, office_location_id,
                     clock_in_at, clock_in_lat, clock_in_lng, clock_in_accuracy,
                     clock_in_distance_meters, clock_in_smile_score, clock_in_is_mock,
                     is_rooted_device, is_offline_sync, offline_id, client_captured_at,
                     device_id, wifi_bssid, status, notes
-                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,FALSE,FALSE,TRUE,$10,$11,$12,$13,'on_time',$14)
-                ON CONFLICT (employee_id, work_date) DO NOTHING
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 1, ?, ?, ?, ?, 'on_time', ?)
                 "#,
             )
-            .bind(auth.id)
-            .bind(work_date)
-            .bind(office.id)
-            .bind(item.client_captured_at)
+            .bind(&new_id)
+            .bind(&auth.id)
+            .bind(&work_date)
+            .bind(&office.id)
+            .bind(&item.client_captured_at)
             .bind(item.latitude)
             .bind(item.longitude)
             .bind(item.accuracy)
             .bind(dist)
             .bind(item.smile_score)
             .bind(&item.offline_id)
-            .bind(item.client_captured_at)
+            .bind(&item.client_captured_at)
             .bind(&item.device_id)
             .bind(&item.wifi_bssid)
             .bind(&item.notes)
@@ -854,22 +704,21 @@ pub async fn sync_offline(
             let res = sqlx::query(
                 r#"
                 UPDATE attendance_records
-                SET clock_out_at = $1, clock_out_lat = $2, clock_out_lng = $3,
-                    clock_out_accuracy = $4, clock_out_distance_meters = $5,
-                    clock_out_smile_score = $6, is_offline_sync = TRUE,
-                    work_duration_minutes = GREATEST(EXTRACT(EPOCH FROM ($1 - clock_in_at))::INT / 60, 0),
-                    updated_at = NOW()
-                WHERE employee_id = $7 AND work_date = $8 AND clock_out_at IS NULL
+                SET clock_out_at = ?, clock_out_lat = ?, clock_out_lng = ?,
+                    clock_out_accuracy = ?, clock_out_distance_meters = ?,
+                    clock_out_smile_score = ?, is_offline_sync = 1,
+                    updated_at = datetime('now')
+                WHERE employee_id = ? AND work_date = ? AND clock_out_at IS NULL
                 "#,
             )
-            .bind(item.client_captured_at)
+            .bind(&item.client_captured_at)
             .bind(item.latitude)
             .bind(item.longitude)
             .bind(item.accuracy)
             .bind(dist)
             .bind(item.smile_score)
-            .bind(auth.id)
-            .bind(work_date)
+            .bind(&auth.id)
+            .bind(&work_date)
             .execute(&state.db)
             .await?;
 
@@ -896,6 +745,34 @@ pub async fn sync_offline(
     }))
 }
 
+async fn fetch_attendance_by_date(
+    state: &AppState,
+    employee_id: &str,
+    work_date: &str,
+) -> AppResult<Option<AttendanceRecordDto>> {
+    let record: Option<AttendanceRecordDto> = sqlx::query_as(
+        r#"
+        SELECT
+            ar.id, ar.employee_id, ar.work_date, ar.office_location_id,
+            o.name AS office_name,
+            ar.clock_in_at, ar.clock_in_lat, ar.clock_in_lng,
+            ar.clock_in_distance_meters, ar.clock_in_selfie_url, ar.clock_in_smile_score,
+            ar.clock_out_at, ar.clock_out_lat, ar.clock_out_lng,
+            ar.clock_out_distance_meters, ar.clock_out_selfie_url, ar.clock_out_smile_score,
+            ar.status, ar.notes, ar.work_duration_minutes, ar.is_offline_sync
+        FROM attendance_records ar
+        LEFT JOIN office_locations o ON o.id = ar.office_location_id
+        WHERE ar.employee_id = ? AND ar.work_date = ?
+        "#,
+    )
+    .bind(employee_id)
+    .bind(work_date)
+    .fetch_optional(&state.db)
+    .await?;
+
+    Ok(record)
+}
+
 pub fn compute_clock_in_status(
     actual_time: NaiveTime,
     shift_start: NaiveTime,
@@ -918,7 +795,6 @@ mod tests {
         let shift_start = NaiveTime::from_hms_opt(9, 0, 0).unwrap();
         let on_time = NaiveTime::from_hms_opt(9, 10, 0).unwrap();
         let late = NaiveTime::from_hms_opt(9, 20, 0).unwrap();
-
         assert_eq!(compute_clock_in_status(on_time, shift_start, 15), "on_time");
         assert_eq!(compute_clock_in_status(late, shift_start, 15), "late");
     }

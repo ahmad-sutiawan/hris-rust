@@ -1,8 +1,6 @@
 use axum::{extract::State, Json};
-use chrono::Duration;
-use redis::AsyncCommands;
+use chrono::{Duration, Utc};
 use sqlx::FromRow;
-use uuid::Uuid;
 
 use crate::{
     error::{AppError, AppResult},
@@ -13,7 +11,7 @@ use crate::{
 
 #[derive(FromRow)]
 struct LoginUserRow {
-    id: Uuid,
+    id: String,
     employee_code: String,
     email: String,
     password_hash: String,
@@ -32,10 +30,7 @@ struct LoginUserRow {
     path = "/api/v1/auth/login",
     tag = "Auth",
     request_body = LoginRequest,
-    responses(
-        (status = 200, description = "Login success", body = AuthResponse),
-        (status = 401, description = "Invalid credentials")
-    )
+    responses((status = 200, description = "Login success", body = AuthResponse))
 )]
 pub async fn login(
     State(state): State<AppState>,
@@ -57,24 +52,22 @@ pub async fn login(
         FROM employees e
         JOIN departments d ON d.id = e.department_id
         JOIN office_locations o ON o.id = e.office_location_id
-        WHERE LOWER(e.email) = LOWER($1) OR LOWER(e.employee_code) = LOWER($1)
+        WHERE LOWER(e.email) = LOWER(?) OR LOWER(e.employee_code) = LOWER(?)
         "#,
     )
+    .bind(identifier)
     .bind(identifier)
     .fetch_optional(&state.db)
     .await?;
 
     let user = user.ok_or_else(|| AppError::Unauthorized("Email/NIK atau password salah".into()))?;
-
     if !user.is_active {
         return Err(AppError::Forbidden("Akun karyawan tidak aktif".into()));
     }
-
     if !verify_password(&payload.password, &user.password_hash) {
         return Err(AppError::Unauthorized("Email/NIK atau password salah".into()));
     }
 
-    // Device Binding: 1 account locked to 1 physical device ID
     if let Some(incoming_device) = payload
         .device_id
         .as_deref()
@@ -84,11 +77,11 @@ pub async fn login(
         match user.bound_device_id.as_deref() {
             None => {
                 sqlx::query(
-                    "UPDATE employees SET bound_device_id = $1, bound_device_name = $2, updated_at = NOW() WHERE id = $3",
+                    "UPDATE employees SET bound_device_id = ?, bound_device_name = ?, updated_at = datetime('now') WHERE id = ?",
                 )
                 .bind(incoming_device)
                 .bind(payload.device_name.as_deref())
-                .bind(user.id)
+                .bind(&user.id)
                 .execute(&state.db)
                 .await?;
             }
@@ -120,24 +113,22 @@ pub async fn refresh_token(
         return Err(AppError::Unauthorized("Token bukan refresh token".into()));
     }
 
-    let redis_key = format!("refresh_token:{}", claims.jti);
-    let mut redis_conn = state.redis.clone();
-    let stored: Option<String> = redis_conn
-        .get(&redis_key)
-        .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("Redis error: {e}")))?;
+    let stored: Option<(String,)> =
+        sqlx::query_as("SELECT employee_id FROM refresh_tokens WHERE jti = ?")
+            .bind(&claims.jti)
+            .fetch_optional(&state.db)
+            .await?;
 
-    if stored.as_deref() != Some(&claims.sub.to_string()) {
+    if stored.map(|r| r.0).as_deref() != Some(claims.sub.as_str()) {
         return Err(AppError::Unauthorized(
             "Refresh token sudah dicabut atau kedaluwarsa".into(),
         ));
     }
 
-    // Rotate refresh token: revoke old one
-    let _: () = redis_conn
-        .del(&redis_key)
-        .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("Redis error: {e}")))?;
+    sqlx::query("DELETE FROM refresh_tokens WHERE jti = ?")
+        .bind(&claims.jti)
+        .execute(&state.db)
+        .await?;
 
     let user: LoginUserRow = sqlx::query_as(
         r#"
@@ -148,10 +139,10 @@ pub async fn refresh_token(
         FROM employees e
         JOIN departments d ON d.id = e.department_id
         JOIN office_locations o ON o.id = e.office_location_id
-        WHERE e.id = $1 AND e.is_active = TRUE
+        WHERE e.id = ? AND e.is_active = 1
         "#,
     )
-    .bind(claims.sub)
+    .bind(&claims.sub)
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| AppError::Unauthorized("Akun tidak ditemukan atau tidak aktif".into()))?;
@@ -171,11 +162,11 @@ pub async fn logout(
     Json(payload): Json<RefreshTokenRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
     if let Ok(claims) = verify_token(&payload.refresh_token, &state.config.jwt_secret) {
-        let redis_key = format!("refresh_token:{}", claims.jti);
-        let mut redis_conn = state.redis.clone();
-        let _: Result<(), _> = redis_conn.del(&redis_key).await;
+        let _ = sqlx::query("DELETE FROM refresh_tokens WHERE jti = ?")
+            .bind(&claims.jti)
+            .execute(&state.db)
+            .await;
     }
-
     Ok(Json(serde_json::json!({ "message": "Berhasil logout" })))
 }
 
@@ -184,7 +175,7 @@ async fn issue_auth_tokens(state: &AppState, user: LoginUserRow) -> AppResult<Au
     let refresh_ttl = Duration::days(state.config.jwt_refresh_expires_days);
 
     let (access_token, _) = create_token(
-        user.id,
+        &user.id,
         &user.role,
         "access",
         access_ttl,
@@ -192,19 +183,20 @@ async fn issue_auth_tokens(state: &AppState, user: LoginUserRow) -> AppResult<Au
     )?;
 
     let (refresh_token, refresh_jti) = create_token(
-        user.id,
+        &user.id,
         &user.role,
         "refresh",
         refresh_ttl,
         &state.config.jwt_secret,
     )?;
 
-    let redis_key = format!("refresh_token:{refresh_jti}");
-    let mut redis_conn = state.redis.clone();
-    let _: () = redis_conn
-        .set_ex(&redis_key, user.id.to_string(), refresh_ttl.num_seconds() as u64)
-        .await
-        .map_err(|e| AppError::Internal(anyhow::anyhow!("Redis set_ex error: {e}")))?;
+    let expires_at = (Utc::now() + refresh_ttl).to_rfc3339();
+    sqlx::query("INSERT INTO refresh_tokens (jti, employee_id, expires_at) VALUES (?, ?, ?)")
+        .bind(&refresh_jti)
+        .bind(&user.id)
+        .bind(&expires_at)
+        .execute(&state.db)
+        .await?;
 
     Ok(AuthResponse {
         access_token,

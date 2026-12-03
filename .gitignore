@@ -3,9 +3,16 @@
 .DS_Store
 *.log
 
-# Rust
+# Rust & Local Data
 backend/target/
 backend/Cargo.lock
+backend/data/
+backend/uploads/
+data/
+uploads/
+*.db
+*.db-shm
+*.db-wal
 
 # Web Admin
 web/node_modules/

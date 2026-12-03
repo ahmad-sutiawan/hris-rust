@@ -15,17 +15,17 @@ use crate::{error::AppError, state::AppState};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JwtClaims {
-    pub sub: Uuid,
+    pub sub: String,
     pub role: String,
-    pub token_type: String, // "access" | "refresh"
-    pub jti: Uuid,
+    pub token_type: String,
+    pub jti: String,
     pub iat: i64,
     pub exp: i64,
 }
 
 #[derive(Debug, Clone)]
 pub struct AuthUser {
-    pub id: Uuid,
+    pub id: String,
     pub role: String,
 }
 
@@ -65,19 +65,19 @@ impl FromRequestParts<AppState> for AuthUser {
 }
 
 pub fn create_token(
-    user_id: Uuid,
+    user_id: &str,
     role: &str,
     token_type: &str,
     ttl: Duration,
     secret: &str,
-) -> Result<(String, Uuid), AppError> {
+) -> Result<(String, String), AppError> {
     let now = Utc::now();
-    let jti = Uuid::new_v4();
+    let jti = Uuid::new_v4().to_string();
     let claims = JwtClaims {
-        sub: user_id,
+        sub: user_id.to_string(),
         role: role.to_string(),
         token_type: token_type.to_string(),
-        jti,
+        jti: jti.clone(),
         iat: now.timestamp(),
         exp: (now + ttl).timestamp(),
     };

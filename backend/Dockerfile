@@ -21,13 +21,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-RUN useradd -m -u 1001 appuser
+RUN useradd -m -u 1001 appuser && \
+    mkdir -p /app/data /app/uploads && \
+    chown -R appuser:appuser /app
+
 COPY --from=builder /app/target/release/hris-backend /usr/local/bin/hris-backend
 COPY --from=builder /app/migrations /app/migrations
 USER appuser
 
 EXPOSE 8080
-HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
+HEALTHCHECK --interval=15s --timeout=5s --start-period=5s --retries=3 \
   CMD curl -f http://localhost:8080/health || exit 1
 
 ENTRYPOINT ["/usr/local/bin/hris-backend"]

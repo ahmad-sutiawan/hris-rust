@@ -10,7 +10,7 @@ use crate::{
     error::{AppError, AppResult},
     middleware::auth::AuthUser,
     models::{LeaveBalanceDto, LeaveDecisionRequest, LeaveRequestDto, LeaveTypeDto},
-    services::{leave::calculate_leave_days, storage::upload_object},
+    services::{leave::calculate_leave_days, storage::save_local_file},
     state::AppState,
 };
 
@@ -34,7 +34,6 @@ pub async fn list_leave_types(
     )
     .fetch_all(&state.db)
     .await?;
-
     Ok(Json(items))
 }
 
@@ -42,48 +41,47 @@ pub async fn list_leave_types(
     get,
     path = "/api/v1/leaves/balances",
     tag = "Leave",
-    responses((status = 200, description = "Employee leave balances for current year", body = Vec<LeaveBalanceDto>))
+    responses((status = 200, description = "Employee leave balances", body = Vec<LeaveBalanceDto>))
 )]
 pub async fn get_my_balances(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> AppResult<Json<Vec<LeaveBalanceDto>>> {
     let year = Utc::now().year();
-
-    // Ensure balances exist for current year
-    sqlx::query(
-        r#"
-        INSERT INTO leave_balances (employee_id, leave_type_id, year, allocated_days, used_days)
-        SELECT $1, lt.id, $2, lt.default_days_per_year, 0.0
-        FROM leave_types lt
-        ON CONFLICT (employee_id, leave_type_id, year) DO NOTHING
-        "#,
+    let leave_types: Vec<LeaveTypeDto> = sqlx::query_as(
+        "SELECT id, code, name, description, default_days_per_year, requires_attachment, is_paid FROM leave_types",
     )
-    .bind(auth.id)
-    .bind(year)
-    .execute(&state.db)
+    .fetch_all(&state.db)
     .await?;
+
+    for lt in leave_types {
+        let new_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT OR IGNORE INTO leave_balances (id, employee_id, leave_type_id, year, allocated_days, used_days) VALUES (?, ?, ?, ?, ?, 0.0)",
+        )
+        .bind(&new_id)
+        .bind(&auth.id)
+        .bind(&lt.id)
+        .bind(year)
+        .bind(lt.default_days_per_year)
+        .execute(&state.db)
+        .await?;
+    }
 
     let balances: Vec<LeaveBalanceDto> = sqlx::query_as(
         r#"
         SELECT
-            lb.id,
-            lb.leave_type_id,
-            lt.code AS leave_type_code,
-            lt.name AS leave_type_name,
-            lb.year,
-            lb.allocated_days,
-            lb.used_days,
-            GREATEST(lb.allocated_days - lb.used_days, 0.0) AS remaining_days,
-            lt.requires_attachment,
-            lt.is_paid
+            lb.id, lb.leave_type_id, lt.code AS leave_type_code, lt.name AS leave_type_name,
+            lb.year, lb.allocated_days, lb.used_days,
+            MAX(lb.allocated_days - lb.used_days, 0.0) AS remaining_days,
+            lt.requires_attachment, lt.is_paid
         FROM leave_balances lb
         JOIN leave_types lt ON lt.id = lb.leave_type_id
-        WHERE lb.employee_id = $1 AND lb.year = $2
+        WHERE lb.employee_id = ? AND lb.year = ?
         ORDER BY lt.code ASC
         "#,
     )
-    .bind(auth.id)
+    .bind(&auth.id)
     .bind(year)
     .fetch_all(&state.db)
     .await?;
@@ -102,12 +100,12 @@ pub async fn submit_leave(
     State(state): State<AppState>,
     mut multipart: Multipart,
 ) -> AppResult<Json<LeaveRequestDto>> {
-    let mut leave_type_id: Option<Uuid> = None;
+    let mut leave_type_id = String::new();
     let mut start_date: Option<NaiveDate> = None;
     let mut end_date: Option<NaiveDate> = None;
-    let mut is_half_day: bool = false;
-    let mut reason: String = String::new();
-    let mut attachment_bytes: Option<(Vec<u8>, String, String)> = None;
+    let mut is_half_day = false;
+    let mut reason = String::new();
+    let mut attachment_bytes: Option<(Vec<u8>, String)> = None;
 
     while let Some(field) = multipart
         .next_field()
@@ -116,103 +114,76 @@ pub async fn submit_leave(
     {
         let name = field.name().unwrap_or_default().to_string();
         match name.as_str() {
-            "leave_type_id" => {
-                let text = field.text().await.unwrap_or_default();
-                leave_type_id = Uuid::parse_str(text.trim()).ok();
-            }
+            "leave_type_id" => leave_type_id = field.text().await.unwrap_or_default().trim().to_string(),
             "start_date" => {
-                let text = field.text().await.unwrap_or_default();
-                start_date = NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d").ok();
+                start_date = NaiveDate::parse_from_str(field.text().await.unwrap_or_default().trim(), "%Y-%m-%d").ok();
             }
             "end_date" => {
-                let text = field.text().await.unwrap_or_default();
-                end_date = NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d").ok();
+                end_date = NaiveDate::parse_from_str(field.text().await.unwrap_or_default().trim(), "%Y-%m-%d").ok();
             }
             "is_half_day" => {
-                let text = field.text().await.unwrap_or_default();
-                is_half_day = text == "true" || text == "1";
+                let t = field.text().await.unwrap_or_default();
+                is_half_day = t == "true" || t == "1";
             }
-            "reason" => {
-                reason = field.text().await.unwrap_or_default().trim().to_string();
-            }
+            "reason" => reason = field.text().await.unwrap_or_default().trim().to_string(),
             "attachment" => {
-                let ct = field
-                    .content_type()
-                    .unwrap_or("application/octet-stream")
-                    .to_string();
-                let filename = field.file_name().unwrap_or("attachment").to_string();
+                let filename = field.file_name().unwrap_or("attachment.jpg").to_string();
                 let bytes = field
                     .bytes()
                     .await
                     .map_err(|e| AppError::BadRequest(format!("Gagal membaca lampiran: {e}")))?;
                 if !bytes.is_empty() {
-                    if bytes.len() > 10 * 1024 * 1024 {
-                        return Err(AppError::BadRequest("Lampiran maksimal 10MB".into()));
-                    }
-                    attachment_bytes = Some((bytes.to_vec(), ct, filename));
+                    attachment_bytes = Some((bytes.to_vec(), filename));
                 }
             }
             _ => {}
         }
     }
 
-    let leave_type_id =
-        leave_type_id.ok_or_else(|| AppError::BadRequest("leave_type_id wajib valid".into()))?;
-    let start_date =
-        start_date.ok_or_else(|| AppError::BadRequest("start_date wajib format YYYY-MM-DD".into()))?;
-    let end_date =
-        end_date.ok_or_else(|| AppError::BadRequest("end_date wajib format YYYY-MM-DD".into()))?;
-
+    if leave_type_id.is_empty() {
+        return Err(AppError::BadRequest("leave_type_id wajib diisi".into()));
+    }
+    let start_date = start_date.ok_or_else(|| AppError::BadRequest("start_date wajib format YYYY-MM-DD".into()))?;
+    let end_date = end_date.ok_or_else(|| AppError::BadRequest("end_date wajib format YYYY-MM-DD".into()))?;
     if end_date < start_date {
-        return Err(AppError::BadRequest(
-            "Tanggal selesai tidak boleh sebelum tanggal mulai".into(),
-        ));
+        return Err(AppError::BadRequest("Tanggal selesai tidak boleh sebelum tanggal mulai".into()));
     }
     if reason.len() < 5 {
-        return Err(AppError::BadRequest(
-            "Alasan cuti minimal 5 karakter".into(),
-        ));
+        return Err(AppError::BadRequest("Alasan cuti minimal 5 karakter".into()));
     }
 
     let leave_type: LeaveTypeDto = sqlx::query_as(
-        "SELECT id, code, name, description, default_days_per_year, requires_attachment, is_paid FROM leave_types WHERE id = $1",
+        "SELECT id, code, name, description, default_days_per_year, requires_attachment, is_paid FROM leave_types WHERE id = ?",
     )
-    .bind(leave_type_id)
+    .bind(&leave_type_id)
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| AppError::NotFound("Jenis cuti tidak ditemukan".into()))?;
 
+    let start_str = start_date.format("%Y-%m-%d").to_string();
+    let end_str = end_date.format("%Y-%m-%d").to_string();
     let total_days = calculate_leave_days(start_date, end_date, is_half_day);
     let year = start_date.year();
 
-    // Check overlapping pending/approved leaves
     let overlap_count: i64 = sqlx::query_scalar(
-        r#"
-        SELECT COUNT(*) FROM leave_requests
-        WHERE employee_id = $1
-          AND status IN ('pending', 'approved')
-          AND daterange(start_date, end_date, '[]') && daterange($2, $3, '[]')
-        "#,
+        "SELECT COUNT(*) FROM leave_requests WHERE employee_id = ? AND status IN ('pending', 'approved') AND start_date <= ? AND end_date >= ?",
     )
-    .bind(auth.id)
-    .bind(start_date)
-    .bind(end_date)
+    .bind(&auth.id)
+    .bind(&end_str)
+    .bind(&start_str)
     .fetch_one(&state.db)
     .await?;
 
     if overlap_count > 0 {
-        return Err(AppError::Conflict(
-            "Tanggal cuti bertabrakan dengan pengajuan cuti lain yang masih aktif".into(),
-        ));
+        return Err(AppError::Conflict("Tanggal cuti bertabrakan dengan pengajuan cuti lain".into()));
     }
 
-    // Check remaining quota (for paid leave types)
     if leave_type.is_paid {
         let balance: Option<(f64, f64)> = sqlx::query_as(
-            "SELECT allocated_days, used_days FROM leave_balances WHERE employee_id = $1 AND leave_type_id = $2 AND year = $3",
+            "SELECT allocated_days, used_days FROM leave_balances WHERE employee_id = ? AND leave_type_id = ? AND year = ?",
         )
-        .bind(auth.id)
-        .bind(leave_type_id)
+        .bind(&auth.id)
+        .bind(&leave_type_id)
         .bind(year)
         .fetch_optional(&state.db)
         .await?;
@@ -222,44 +193,42 @@ pub async fn submit_leave(
             if total_days > remaining {
                 return Err(AppError::unprocessable(
                     "INSUFFICIENT_LEAVE_BALANCE",
-                    format!(
-                        "Saldo {} tidak mencukupi (tersisa {:.1} hari, diajukan {:.1} hari)",
-                        leave_type.name, remaining, total_days
-                    ),
+                    format!("Saldo {} tidak mencukupi (tersisa {:.1} hr)", leave_type.name, remaining),
                 ));
             }
         }
     }
 
-    let attachment_url = if let Some((bytes, content_type, filename)) = attachment_bytes {
-        let ext = filename.rsplit('.').next().unwrap_or("bin");
+    let attachment_url = if let Some((bytes, filename)) = attachment_bytes {
+        let ext = filename.rsplit('.').next().unwrap_or("jpg");
         let key = format!("leaves/{}/{}.{}", auth.id, Uuid::new_v4(), ext);
-        Some(upload_object(&state.s3, &state.config, &key, bytes, &content_type).await?)
+        Some(save_local_file(&state.config, &key, bytes).await?)
     } else {
         None
     };
 
-    let request_id: Uuid = sqlx::query_scalar(
+    let req_id = Uuid::new_v4().to_string();
+    sqlx::query(
         r#"
         INSERT INTO leave_requests (
-            employee_id, leave_type_id, start_date, end_date,
+            id, employee_id, leave_type_id, start_date, end_date,
             total_days, is_half_day, reason, attachment_url, status
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending')
-        RETURNING id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
         "#,
     )
-    .bind(auth.id)
-    .bind(leave_type_id)
-    .bind(start_date)
-    .bind(end_date)
+    .bind(&req_id)
+    .bind(&auth.id)
+    .bind(&leave_type_id)
+    .bind(&start_str)
+    .bind(&end_str)
     .bind(total_days)
     .bind(is_half_day)
     .bind(&reason)
     .bind(&attachment_url)
-    .fetch_one(&state.db)
+    .execute(&state.db)
     .await?;
 
-    let created = fetch_leave_by_id(&state, request_id).await?;
+    let created = fetch_leave_by_id(&state, &req_id).await?;
     Ok(Json(created))
 }
 
@@ -274,6 +243,7 @@ pub async fn list_my_leaves(
     State(state): State<AppState>,
     Query(query): Query<LeaveListQuery>,
 ) -> AppResult<Json<Vec<LeaveRequestDto>>> {
+    let status = query.status.as_deref().filter(|s| !s.is_empty());
     let items: Vec<LeaveRequestDto> = sqlx::query_as(
         r#"
         SELECT
@@ -287,16 +257,15 @@ pub async fn list_my_leaves(
         JOIN employees e ON e.id = lr.employee_id
         JOIN leave_types lt ON lt.id = lr.leave_type_id
         LEFT JOIN employees ap ON ap.id = lr.approver_id
-        WHERE lr.employee_id = $1
-          AND ($2::text IS NULL OR lr.status = $2)
+        WHERE lr.employee_id = ? AND (? IS NULL OR lr.status = ?)
         ORDER BY lr.created_at DESC
         "#,
     )
-    .bind(auth.id)
-    .bind(query.status.as_deref().filter(|s| !s.is_empty()))
+    .bind(&auth.id)
+    .bind(status)
+    .bind(status)
     .fetch_all(&state.db)
     .await?;
-
     Ok(Json(items))
 }
 
@@ -309,23 +278,19 @@ pub async fn list_my_leaves(
 pub async fn cancel_leave(
     auth: AuthUser,
     State(state): State<AppState>,
-    Path(id): Path<Uuid>,
+    Path(id): Path<String>,
 ) -> AppResult<Json<LeaveRequestDto>> {
     let updated = sqlx::query(
-        "UPDATE leave_requests SET status = 'cancelled', updated_at = NOW() WHERE id = $1 AND employee_id = $2 AND status = 'pending'",
+        "UPDATE leave_requests SET status = 'cancelled', updated_at = datetime('now') WHERE id = ? AND employee_id = ? AND status = 'pending'",
     )
-    .bind(id)
-    .bind(auth.id)
+    .bind(&id)
+    .bind(&auth.id)
     .execute(&state.db)
     .await?;
-
     if updated.rows_affected() == 0 {
-        return Err(AppError::BadRequest(
-            "Pengajuan cuti tidak ditemukan atau tidak berstatus pending".into(),
-        ));
+        return Err(AppError::BadRequest("Pengajuan cuti tidak ditemukan atau tidak pending".into()));
     }
-
-    let dto = fetch_leave_by_id(&state, id).await?;
+    let dto = fetch_leave_by_id(&state, &id).await?;
     Ok(Json(dto))
 }
 
@@ -333,7 +298,7 @@ pub async fn cancel_leave(
     get,
     path = "/api/v1/leaves/approvals",
     tag = "Leave",
-    responses((status = 200, description = "Team leave requests pending approval", body = Vec<LeaveRequestDto>))
+    responses((status = 200, description = "Team leave requests", body = Vec<LeaveRequestDto>))
 )]
 pub async fn list_team_approvals(
     auth: AuthUser,
@@ -341,59 +306,35 @@ pub async fn list_team_approvals(
     Query(query): Query<LeaveListQuery>,
 ) -> AppResult<Json<Vec<LeaveRequestDto>>> {
     if !auth.is_manager_or_hr() {
-        return Err(AppError::Forbidden(
-            "Hanya Manager atau HR Admin yang dapat mengakses persetujuan cuti".into(),
-        ));
+        return Err(AppError::Forbidden("Akses ditolak".into()));
     }
-
-    let items: Vec<LeaveRequestDto> = if auth.role == "hr_admin" {
-        sqlx::query_as(
-            r#"
-            SELECT
-                lr.id, lr.employee_id,
-                e.full_name AS employee_name, e.employee_code, e.job_title AS employee_job_title, e.avatar_url AS employee_avatar_url,
-                lr.leave_type_id, lt.code AS leave_type_code, lt.name AS leave_type_name,
-                lr.start_date, lr.end_date, lr.total_days, lr.is_half_day, lr.reason,
-                lr.attachment_url, lr.status,
-                ap.full_name AS approver_name, lr.approved_at, lr.rejection_reason, lr.created_at
-            FROM leave_requests lr
-            JOIN employees e ON e.id = lr.employee_id
-            JOIN leave_types lt ON lt.id = lr.leave_type_id
-            LEFT JOIN employees ap ON ap.id = lr.approver_id
-            WHERE lr.employee_id <> $1
-              AND ($2::text IS NULL OR lr.status = $2)
-            ORDER BY lr.created_at DESC
-            "#,
-        )
-        .bind(auth.id)
-        .bind(query.status.as_deref().filter(|s| !s.is_empty()))
-        .fetch_all(&state.db)
-        .await?
-    } else {
-        sqlx::query_as(
-            r#"
-            SELECT
-                lr.id, lr.employee_id,
-                e.full_name AS employee_name, e.employee_code, e.job_title AS employee_job_title, e.avatar_url AS employee_avatar_url,
-                lr.leave_type_id, lt.code AS leave_type_code, lt.name AS leave_type_name,
-                lr.start_date, lr.end_date, lr.total_days, lr.is_half_day, lr.reason,
-                lr.attachment_url, lr.status,
-                ap.full_name AS approver_name, lr.approved_at, lr.rejection_reason, lr.created_at
-            FROM leave_requests lr
-            JOIN employees e ON e.id = lr.employee_id
-            JOIN leave_types lt ON lt.id = lr.leave_type_id
-            LEFT JOIN employees ap ON ap.id = lr.approver_id
-            WHERE e.manager_id = $1
-              AND ($2::text IS NULL OR lr.status = $2)
-            ORDER BY lr.created_at DESC
-            "#,
-        )
-        .bind(auth.id)
-        .bind(query.status.as_deref().filter(|s| !s.is_empty()))
-        .fetch_all(&state.db)
-        .await?
-    };
-
+    let status = query.status.as_deref().filter(|s| !s.is_empty());
+    let items: Vec<LeaveRequestDto> = sqlx::query_as(
+        r#"
+        SELECT
+            lr.id, lr.employee_id,
+            e.full_name AS employee_name, e.employee_code, e.job_title AS employee_job_title, e.avatar_url AS employee_avatar_url,
+            lr.leave_type_id, lt.code AS leave_type_code, lt.name AS leave_type_name,
+            lr.start_date, lr.end_date, lr.total_days, lr.is_half_day, lr.reason,
+            lr.attachment_url, lr.status,
+            ap.full_name AS approver_name, lr.approved_at, lr.rejection_reason, lr.created_at
+        FROM leave_requests lr
+        JOIN employees e ON e.id = lr.employee_id
+        JOIN leave_types lt ON lt.id = lr.leave_type_id
+        LEFT JOIN employees ap ON ap.id = lr.approver_id
+        WHERE lr.employee_id <> ?
+          AND (? = 'hr_admin' OR e.manager_id = ?)
+          AND (? IS NULL OR lr.status = ?)
+        ORDER BY lr.created_at DESC
+        "#,
+    )
+    .bind(&auth.id)
+    .bind(&auth.role)
+    .bind(&auth.id)
+    .bind(status)
+    .bind(status)
+    .fetch_all(&state.db)
+    .await?;
     Ok(Json(items))
 }
 
@@ -407,80 +348,60 @@ pub async fn list_team_approvals(
 pub async fn decide_leave(
     auth: AuthUser,
     State(state): State<AppState>,
-    Path(id): Path<Uuid>,
+    Path(id): Path<String>,
     Json(payload): Json<LeaveDecisionRequest>,
 ) -> AppResult<Json<LeaveRequestDto>> {
     if !auth.is_manager_or_hr() {
-        return Err(AppError::Forbidden(
-            "Hanya Manager atau HR Admin yang dapat menyetujui/menolak cuti".into(),
-        ));
+        return Err(AppError::Forbidden("Akses ditolak".into()));
     }
-
     let action = payload.action.to_lowercase();
     if action != "approve" && action != "reject" {
-        return Err(AppError::BadRequest(
-            "action harus bernilai 'approve' atau 'reject'".into(),
-        ));
+        return Err(AppError::BadRequest("action harus 'approve' atau 'reject'".into()));
     }
 
     let mut tx = state.db.begin().await?;
-
-    let row: Option<(Uuid, Uuid, NaiveDate, f64, String)> = sqlx::query_as(
-        "SELECT employee_id, leave_type_id, start_date, total_days, status FROM leave_requests WHERE id = $1 FOR UPDATE",
+    let row: Option<(String, String, String, f64, String)> = sqlx::query_as(
+        "SELECT employee_id, leave_type_id, start_date, total_days, status FROM leave_requests WHERE id = ?",
     )
-    .bind(id)
+    .bind(&id)
     .fetch_optional(&mut *tx)
     .await?;
 
     let (emp_id, leave_type_id, start_date, total_days, current_status) =
         row.ok_or_else(|| AppError::NotFound("Pengajuan cuti tidak ditemukan".into()))?;
-
     if current_status != "pending" {
-        return Err(AppError::BadRequest(
-            "Pengajuan cuti ini sudah diproses sebelumnya".into(),
-        ));
+        return Err(AppError::BadRequest("Pengajuan cuti sudah diproses".into()));
     }
 
+    let year: i32 = start_date.get(0..4).and_then(|s| s.parse().ok()).unwrap_or(2026);
     if action == "approve" {
-        sqlx::query(
-            "UPDATE leave_requests SET status = 'approved', approver_id = $1, approved_at = NOW(), updated_at = NOW() WHERE id = $2",
-        )
-        .bind(auth.id)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-
-        sqlx::query(
-            r#"
-            UPDATE leave_balances
-            SET used_days = used_days + $1, updated_at = NOW()
-            WHERE employee_id = $2 AND leave_type_id = $3 AND year = $4
-            "#,
-        )
-        .bind(total_days)
-        .bind(emp_id)
-        .bind(leave_type_id)
-        .bind(start_date.year())
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query("UPDATE leave_requests SET status = 'approved', approver_id = ?, approved_at = datetime('now'), updated_at = datetime('now') WHERE id = ?")
+            .bind(&auth.id)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE leave_balances SET used_days = used_days + ?, updated_at = datetime('now') WHERE employee_id = ? AND leave_type_id = ? AND year = ?")
+            .bind(total_days)
+            .bind(&emp_id)
+            .bind(&leave_type_id)
+            .bind(year)
+            .execute(&mut *tx)
+            .await?;
     } else {
-        sqlx::query(
-            "UPDATE leave_requests SET status = 'rejected', approver_id = $1, approved_at = NOW(), rejection_reason = $2, updated_at = NOW() WHERE id = $3",
-        )
-        .bind(auth.id)
-        .bind(payload.rejection_reason.as_deref().unwrap_or("Ditolak oleh atasan"))
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query("UPDATE leave_requests SET status = 'rejected', approver_id = ?, approved_at = datetime('now'), rejection_reason = ?, updated_at = datetime('now') WHERE id = ?")
+            .bind(&auth.id)
+            .bind(payload.rejection_reason.as_deref().unwrap_or("Ditolak oleh atasan"))
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
     }
-
     tx.commit().await?;
 
-    let updated = fetch_leave_by_id(&state, id).await?;
+    let updated = fetch_leave_by_id(&state, &id).await?;
     Ok(Json(updated))
 }
 
-async fn fetch_leave_by_id(state: &AppState, id: Uuid) -> AppResult<LeaveRequestDto> {
+async fn fetch_leave_by_id(state: &AppState, id: &str) -> AppResult<LeaveRequestDto> {
     let dto: LeaveRequestDto = sqlx::query_as(
         r#"
         SELECT
@@ -494,12 +415,11 @@ async fn fetch_leave_by_id(state: &AppState, id: Uuid) -> AppResult<LeaveRequest
         JOIN employees e ON e.id = lr.employee_id
         JOIN leave_types lt ON lt.id = lr.leave_type_id
         LEFT JOIN employees ap ON ap.id = lr.approver_id
-        WHERE lr.id = $1
+        WHERE lr.id = ?
         "#,
     )
     .bind(id)
     .fetch_one(&state.db)
     .await?;
-
     Ok(dto)
 }

@@ -64,57 +64,61 @@ pub async fn get_monthly_schedules(
         SELECT ws.id, ws.name, ws.start_time, ws.end_time, ws.late_tolerance_minutes
         FROM employees e
         JOIN work_shifts ws ON ws.id = e.shift_id
-        WHERE e.id = $1
+        WHERE e.id = ?
         "#,
     )
-    .bind(auth.id)
+    .bind(&auth.id)
     .fetch_one(&state.db)
     .await?;
 
-    let custom_rows: Vec<(NaiveDate, Option<String>, Option<NaiveTime>, Option<NaiveTime>, bool)> =
+    let prefix = format!("{month_str}%");
+    let custom_rows: Vec<(String, Option<String>, Option<String>, Option<String>, bool)> =
         sqlx::query_as(
             r#"
             SELECT ss.schedule_date, ws.name, ws.start_time, ws.end_time, ss.is_day_off
             FROM shift_schedules ss
             LEFT JOIN work_shifts ws ON ws.id = ss.shift_id
-            WHERE ss.employee_id = $1 AND ss.schedule_date >= $2 AND ss.schedule_date < $3
+            WHERE ss.employee_id = ? AND ss.schedule_date LIKE ?
             "#,
         )
-        .bind(auth.id)
-        .bind(start)
-        .bind(next_month)
+        .bind(&auth.id)
+        .bind(&prefix)
         .fetch_all(&state.db)
         .await?;
 
-    let custom_map: HashMap<NaiveDate, _> = custom_rows.into_iter().map(|r| (r.0, r)).collect();
+    let custom_map: HashMap<String, _> = custom_rows
+        .into_iter()
+        .map(|r| (r.0.clone(), r))
+        .collect();
 
     let mut days = Vec::new();
     let mut cur = start;
     while cur < next_month {
-        if let Some((_, s_name, s_start, s_end, is_off)) = custom_map.get(&cur) {
+        let cur_str = cur.format("%Y-%m-%d").to_string();
+        if let Some((_, s_name, s_start, s_end, is_off)) = custom_map.get(&cur_str) {
             days.push(ShiftScheduleDayDto {
-                date: cur,
+                date: cur_str,
                 shift_name: if *is_off {
                     "Libur (Day Off)".to_string()
                 } else {
                     s_name.clone().unwrap_or_else(|| default_shift.name.clone())
                 },
-                start_time: s_start.unwrap_or(default_shift.start_time),
-                end_time: s_end.unwrap_or(default_shift.end_time),
+                start_time: s_start.clone().unwrap_or_else(|| default_shift.start_time.clone()),
+                end_time: s_end.clone().unwrap_or_else(|| default_shift.end_time.clone()),
                 is_day_off: *is_off,
                 is_custom: true,
             });
         } else {
             let is_weekend = matches!(cur.weekday(), Weekday::Sat | Weekday::Sun);
             days.push(ShiftScheduleDayDto {
-                date: cur,
+                date: cur_str,
                 shift_name: if is_weekend {
                     "Akhir Pekan (Libur)".to_string()
                 } else {
                     default_shift.name.clone()
                 },
-                start_time: default_shift.start_time,
-                end_time: default_shift.end_time,
+                start_time: default_shift.start_time.clone(),
+                end_time: default_shift.end_time.clone(),
                 is_day_off: is_weekend,
                 is_custom: false,
             });
@@ -137,7 +141,7 @@ pub async fn create_shift_swap(
     State(state): State<AppState>,
     Json(payload): Json<CreateShiftSwapRequest>,
 ) -> AppResult<Json<ShiftSwapDto>> {
-    if payload.target_employee_id == auth.id {
+    if payload.target_employee_id.trim() == auth.id {
         return Err(AppError::BadRequest(
             "Tidak bisa menukar shift dengan diri sendiri".into(),
         ));
@@ -146,18 +150,19 @@ pub async fn create_shift_swap(
         return Err(AppError::BadRequest("Alasan tukar shift minimal 5 karakter".into()));
     }
 
-    let id: Uuid = sqlx::query_scalar(
+    let id = Uuid::new_v4().to_string();
+    sqlx::query(
         r#"
-        INSERT INTO shift_swap_requests (requester_id, target_employee_id, schedule_date, reason)
-        VALUES ($1, $2, $3, $4)
-        RETURNING id
+        INSERT INTO shift_swap_requests (id, requester_id, target_employee_id, schedule_date, reason)
+        VALUES (?, ?, ?, ?, ?)
         "#,
     )
-    .bind(auth.id)
-    .bind(payload.target_employee_id)
-    .bind(payload.schedule_date)
+    .bind(&id)
+    .bind(&auth.id)
+    .bind(payload.target_employee_id.trim())
+    .bind(payload.schedule_date.trim())
     .bind(payload.reason.trim())
-    .fetch_one(&state.db)
+    .execute(&state.db)
     .await?;
 
     let dto: ShiftSwapDto = sqlx::query_as(
@@ -168,10 +173,10 @@ pub async fn create_shift_swap(
         FROM shift_swap_requests s
         JOIN employees r ON r.id = s.requester_id
         JOIN employees t ON t.id = s.target_employee_id
-        WHERE s.id = $1
+        WHERE s.id = ?
         "#,
     )
-    .bind(id)
+    .bind(&id)
     .fetch_one(&state.db)
     .await?;
 
@@ -196,15 +201,22 @@ pub async fn list_my_shift_swaps(
         FROM shift_swap_requests s
         JOIN employees r ON r.id = s.requester_id
         JOIN employees t ON t.id = s.target_employee_id
-        WHERE s.requester_id = $1 OR s.target_employee_id = $1
+        WHERE s.requester_id = ? OR s.target_employee_id = ?
         ORDER BY s.created_at DESC
         "#,
     )
-    .bind(auth.id)
+    .bind(&auth.id)
+    .bind(&auth.id)
     .fetch_all(&state.db)
     .await?;
 
     Ok(Json(items))
+}
+
+fn parse_hm_or_hms(raw: &str) -> Option<NaiveTime> {
+    NaiveTime::parse_from_str(raw.trim(), "%H:%M:%S")
+        .or_else(|_| NaiveTime::parse_from_str(raw.trim(), "%H:%M"))
+        .ok()
 }
 
 #[utoipa::path(
@@ -219,7 +231,12 @@ pub async fn create_overtime(
     State(state): State<AppState>,
     Json(payload): Json<CreateOvertimeRequest>,
 ) -> AppResult<Json<OvertimeRequestDto>> {
-    let duration_minutes = (payload.end_time - payload.start_time).num_minutes() as i32;
+    let st = parse_hm_or_hms(&payload.start_time)
+        .ok_or_else(|| AppError::BadRequest("Format jam mulai tidak valid (HH:MM)".into()))?;
+    let et = parse_hm_or_hms(&payload.end_time)
+        .ok_or_else(|| AppError::BadRequest("Format jam selesai tidak valid (HH:MM)".into()))?;
+
+    let duration_minutes = (et - st).num_minutes() as i32;
     if duration_minutes <= 0 {
         return Err(AppError::BadRequest(
             "Jam selesai lembur harus setelah jam mulai".into(),
@@ -229,20 +246,24 @@ pub async fn create_overtime(
         return Err(AppError::BadRequest("Alasan lembur minimal 5 karakter".into()));
     }
 
-    let id: Uuid = sqlx::query_scalar(
+    let id = Uuid::new_v4().to_string();
+    let start_str = st.format("%H:%M:%S").to_string();
+    let end_str = et.format("%H:%M:%S").to_string();
+
+    sqlx::query(
         r#"
-        INSERT INTO overtime_requests (employee_id, work_date, start_time, end_time, duration_minutes, reason)
-        VALUES ($1, $2, $3, $4, $5, $6)
-        RETURNING id
+        INSERT INTO overtime_requests (id, employee_id, work_date, start_time, end_time, duration_minutes, reason)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         "#,
     )
-    .bind(auth.id)
-    .bind(payload.work_date)
-    .bind(payload.start_time)
-    .bind(payload.end_time)
+    .bind(&id)
+    .bind(&auth.id)
+    .bind(payload.work_date.trim())
+    .bind(&start_str)
+    .bind(&end_str)
     .bind(duration_minutes)
     .bind(payload.reason.trim())
-    .fetch_one(&state.db)
+    .execute(&state.db)
     .await?;
 
     let dto: OvertimeRequestDto = sqlx::query_as(
@@ -254,10 +275,10 @@ pub async fn create_overtime(
         FROM overtime_requests o
         JOIN employees e ON e.id = o.employee_id
         LEFT JOIN employees ap ON ap.id = o.approver_id
-        WHERE o.id = $1
+        WHERE o.id = ?
         "#,
     )
-    .bind(id)
+    .bind(&id)
     .fetch_one(&state.db)
     .await?;
 
@@ -283,11 +304,11 @@ pub async fn list_my_overtime(
         FROM overtime_requests o
         JOIN employees e ON e.id = o.employee_id
         LEFT JOIN employees ap ON ap.id = o.approver_id
-        WHERE o.employee_id = $1
+        WHERE o.employee_id = ?
         ORDER BY o.created_at DESC
         "#,
     )
-    .bind(auth.id)
+    .bind(&auth.id)
     .fetch_all(&state.db)
     .await?;
 

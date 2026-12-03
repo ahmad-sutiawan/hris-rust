@@ -4,7 +4,7 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use chrono::{Datelike, FixedOffset, NaiveDate, Utc};
+use chrono::{Datelike, FixedOffset, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use utoipa::ToSchema;
@@ -17,9 +17,13 @@ use crate::{
     state::AppState,
 };
 
-fn jakarta_today() -> NaiveDate {
+fn jakarta_today() -> String {
     let wib = FixedOffset::east_opt(7 * 3600).unwrap();
-    Utc::now().with_timezone(&wib).date_naive()
+    Utc::now()
+        .with_timezone(&wib)
+        .date_naive()
+        .format("%Y-%m-%d")
+        .to_string()
 }
 
 fn require_hr_admin(auth: &AuthUser) -> AppResult<()> {
@@ -33,7 +37,7 @@ fn require_hr_admin(auth: &AuthUser) -> AppResult<()> {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AdminOverviewResponse {
-    pub work_date: NaiveDate,
+    pub work_date: String,
     pub total_employees: i64,
     pub present_today: i64,
     pub late_today: i64,
@@ -51,11 +55,11 @@ pub struct CreateEmployeeRequest {
     pub full_name: String,
     pub phone: Option<String>,
     pub job_title: String,
-    pub department_id: Uuid,
-    pub office_location_id: Uuid,
-    pub shift_id: Uuid,
+    pub department_id: String,
+    pub office_location_id: String,
+    pub shift_id: String,
     pub employment_status: String,
-    pub join_date: NaiveDate,
+    pub join_date: String,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -81,14 +85,14 @@ pub struct ReportMonthQuery {
 
 #[derive(Debug, Serialize, FromRow, ToSchema)]
 pub struct AdminAttendanceReportRow {
-    pub id: Uuid,
-    pub work_date: NaiveDate,
+    pub id: String,
+    pub work_date: String,
     pub employee_code: String,
     pub full_name: String,
     pub department_name: String,
     pub office_name: Option<String>,
-    pub clock_in_at: Option<chrono::DateTime<Utc>>,
-    pub clock_out_at: Option<chrono::DateTime<Utc>>,
+    pub clock_in_at: Option<String>,
+    pub clock_out_at: Option<String>,
     pub clock_in_distance_meters: Option<f64>,
     pub clock_in_smile_score: Option<f64>,
     pub work_duration_minutes: Option<i32>,
@@ -98,7 +102,6 @@ pub struct AdminAttendanceReportRow {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct GeneratePayrollRequest {
-    /// Format YYYY-MM
     pub period_month: String,
 }
 
@@ -126,28 +129,28 @@ pub async fn get_overview(
     let today = jakarta_today();
 
     let total_employees: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM employees WHERE is_active = TRUE")
+        sqlx::query_scalar("SELECT COUNT(*) FROM employees WHERE is_active = 1")
             .fetch_one(&state.db)
             .await?;
 
     let present_today: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM attendance_records WHERE work_date = $1 AND clock_in_at IS NOT NULL",
+        "SELECT COUNT(*) FROM attendance_records WHERE work_date = ? AND clock_in_at IS NOT NULL",
     )
-    .bind(today)
+    .bind(&today)
     .fetch_one(&state.db)
     .await?;
 
     let late_today: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM attendance_records WHERE work_date = $1 AND status = 'late'",
+        "SELECT COUNT(*) FROM attendance_records WHERE work_date = ? AND status = 'late'",
     )
-    .bind(today)
+    .bind(&today)
     .fetch_one(&state.db)
     .await?;
 
     let on_leave_today: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM leave_requests WHERE status = 'approved' AND $1 BETWEEN start_date AND end_date",
+        "SELECT COUNT(*) FROM leave_requests WHERE status = 'approved' AND ? BETWEEN start_date AND end_date",
     )
-    .bind(today)
+    .bind(&today)
     .fetch_one(&state.db)
     .await?;
 
@@ -165,7 +168,7 @@ pub async fn get_overview(
     .await?;
 
     let total_offices: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM office_locations WHERE is_active = TRUE")
+        sqlx::query_scalar("SELECT COUNT(*) FROM office_locations WHERE is_active = 1")
             .fetch_one(&state.db)
             .await?;
 
@@ -219,17 +222,18 @@ pub async fn create_employee(
         return Err(AppError::BadRequest("Password minimal 8 karakter".into()));
     }
     let pw_hash = hash_password(&payload.password)?;
+    let new_id = Uuid::new_v4().to_string();
 
-    let new_id: Uuid = sqlx::query_scalar(
+    sqlx::query(
         r#"
         INSERT INTO employees (
-            employee_code, email, password_hash, role, full_name, phone,
+            id, employee_code, email, password_hash, role, full_name, phone,
             job_title, department_id, office_location_id, shift_id,
             employment_status, join_date
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-        RETURNING id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         "#,
     )
+    .bind(&new_id)
     .bind(payload.employee_code.trim())
     .bind(payload.email.trim())
     .bind(&pw_hash)
@@ -237,28 +241,34 @@ pub async fn create_employee(
     .bind(payload.full_name.trim())
     .bind(payload.phone.as_deref())
     .bind(payload.job_title.trim())
-    .bind(payload.department_id)
-    .bind(payload.office_location_id)
-    .bind(payload.shift_id)
+    .bind(payload.department_id.trim())
+    .bind(payload.office_location_id.trim())
+    .bind(payload.shift_id.trim())
     .bind(payload.employment_status.trim())
-    .bind(payload.join_date)
-    .fetch_one(&state.db)
+    .bind(payload.join_date.trim())
+    .execute(&state.db)
     .await
     .map_err(|e| AppError::Conflict(format!("Gagal menambah karyawan (Email/NIK duplikat?): {e}")))?;
 
-    // Seed leave balances for current year
     let year = Utc::now().year();
-    sqlx::query(
-        r#"
-        INSERT INTO leave_balances (employee_id, leave_type_id, year, allocated_days, used_days)
-        SELECT $1, id, $2, default_days_per_year, 0.0 FROM leave_types
-        ON CONFLICT DO NOTHING
-        "#,
-    )
-    .bind(new_id)
-    .bind(year)
-    .execute(&state.db)
-    .await?;
+    let leave_types: Vec<(String, f64)> =
+        sqlx::query_as("SELECT id, default_days_per_year FROM leave_types")
+            .fetch_all(&state.db)
+            .await?;
+
+    for (lt_id, days) in leave_types {
+        let lb_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT OR IGNORE INTO leave_balances (id, employee_id, leave_type_id, year, allocated_days, used_days) VALUES (?, ?, ?, ?, ?, 0.0)",
+        )
+        .bind(&lb_id)
+        .bind(&new_id)
+        .bind(&lt_id)
+        .bind(year)
+        .bind(days)
+        .execute(&state.db)
+        .await?;
+    }
 
     Ok(Json(serde_json::json!({
         "id": new_id,
@@ -276,13 +286,13 @@ pub async fn create_employee(
 pub async fn update_employee_status(
     auth: AuthUser,
     State(state): State<AppState>,
-    Path(id): Path<Uuid>,
+    Path(id): Path<String>,
     Json(payload): Json<ToggleEmployeeStatusRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
     require_hr_admin(&auth)?;
-    sqlx::query("UPDATE employees SET is_active = $1, updated_at = NOW() WHERE id = $2")
+    sqlx::query("UPDATE employees SET is_active = ?, updated_at = datetime('now') WHERE id = ?")
         .bind(payload.is_active)
-        .bind(id)
+        .bind(&id)
         .execute(&state.db)
         .await?;
     Ok(Json(serde_json::json!({ "id": id, "is_active": payload.is_active })))
@@ -301,21 +311,31 @@ pub async fn create_office(
     Json(payload): Json<UpsertOfficeRequest>,
 ) -> AppResult<Json<OfficeLocationDto>> {
     require_hr_admin(&auth)?;
+    let id = Uuid::new_v4().to_string();
     let loc_type = payload.location_type.unwrap_or_else(|| "branch".into());
-    let office: OfficeLocationDto = sqlx::query_as(
+    let is_active = payload.is_active.unwrap_or(true);
+
+    sqlx::query(
         r#"
-        INSERT INTO office_locations (name, address, latitude, longitude, radius_meters, location_type, is_active)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
-        RETURNING id, name, address, latitude, longitude, radius_meters, is_active
+        INSERT INTO office_locations (id, name, address, latitude, longitude, radius_meters, location_type, is_active)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         "#,
     )
+    .bind(&id)
     .bind(payload.name.trim())
     .bind(payload.address.trim())
     .bind(payload.latitude)
     .bind(payload.longitude)
     .bind(payload.radius_meters.max(20.0))
-    .bind(loc_type)
-    .bind(payload.is_active.unwrap_or(true))
+    .bind(&loc_type)
+    .bind(is_active)
+    .execute(&state.db)
+    .await?;
+
+    let office: OfficeLocationDto = sqlx::query_as(
+        "SELECT id, name, address, latitude, longitude, radius_meters, is_active FROM office_locations WHERE id = ?",
+    )
+    .bind(&id)
     .fetch_one(&state.db)
     .await?;
 
@@ -332,17 +352,16 @@ pub async fn create_office(
 pub async fn update_office(
     auth: AuthUser,
     State(state): State<AppState>,
-    Path(id): Path<Uuid>,
+    Path(id): Path<String>,
     Json(payload): Json<UpsertOfficeRequest>,
 ) -> AppResult<Json<OfficeLocationDto>> {
     require_hr_admin(&auth)?;
-    let office: OfficeLocationDto = sqlx::query_as(
+    sqlx::query(
         r#"
         UPDATE office_locations
-        SET name = $1, address = $2, latitude = $3, longitude = $4,
-            radius_meters = $5, is_active = COALESCE($6, is_active), updated_at = NOW()
-        WHERE id = $7
-        RETURNING id, name, address, latitude, longitude, radius_meters, is_active
+        SET name = ?, address = ?, latitude = ?, longitude = ?,
+            radius_meters = ?, is_active = COALESCE(?, is_active), updated_at = datetime('now')
+        WHERE id = ?
         "#,
     )
     .bind(payload.name.trim())
@@ -351,7 +370,14 @@ pub async fn update_office(
     .bind(payload.longitude)
     .bind(payload.radius_meters.max(20.0))
     .bind(payload.is_active)
-    .bind(id)
+    .bind(&id)
+    .execute(&state.db)
+    .await?;
+
+    let office: OfficeLocationDto = sqlx::query_as(
+        "SELECT id, name, address, latitude, longitude, radius_meters, is_active FROM office_locations WHERE id = ?",
+    )
+    .bind(&id)
     .fetch_one(&state.db)
     .await?;
 
@@ -362,25 +388,9 @@ async fn query_attendance_report(
     state: &AppState,
     month_opt: Option<String>,
 ) -> AppResult<(String, Vec<AdminAttendanceReportRow>)> {
-    let now = jakarta_today();
+    let now = Utc::now().date_naive();
     let month_str = month_opt.unwrap_or_else(|| format!("{:04}-{:02}", now.year(), now.month()));
-    let parts: Vec<&str> = month_str.split('-').collect();
-    if parts.len() != 2 {
-        return Err(AppError::BadRequest("Format month harus YYYY-MM".into()));
-    }
-    let year: i32 = parts[0]
-        .parse()
-        .map_err(|_| AppError::BadRequest("Tahun tidak valid".into()))?;
-    let month: u32 = parts[1]
-        .parse()
-        .map_err(|_| AppError::BadRequest("Bulan tidak valid".into()))?;
-    let start = NaiveDate::from_ymd_opt(year, month, 1)
-        .ok_or_else(|| AppError::BadRequest("Bulan tidak valid".into()))?;
-    let end = if month == 12 {
-        NaiveDate::from_ymd_opt(year + 1, 1, 1).unwrap()
-    } else {
-        NaiveDate::from_ymd_opt(year, month + 1, 1).unwrap()
-    };
+    let prefix = format!("{month_str}%");
 
     let rows: Vec<AdminAttendanceReportRow> = sqlx::query_as(
         r#"
@@ -394,12 +404,11 @@ async fn query_attendance_report(
         JOIN employees e ON e.id = ar.employee_id
         JOIN departments d ON d.id = e.department_id
         LEFT JOIN office_locations o ON o.id = ar.office_location_id
-        WHERE ar.work_date >= $1 AND ar.work_date < $2
+        WHERE ar.work_date LIKE ?
         ORDER BY ar.work_date DESC, e.full_name ASC
         "#,
     )
-    .bind(start)
-    .bind(end)
+    .bind(&prefix)
     .fetch_all(&state.db)
     .await?;
 
@@ -444,8 +453,6 @@ pub async fn export_attendance_csv(
         "Tanggal,NIK,Nama,Departemen,Kantor,Clock In,Clock Out,Jarak(m),Skor Senyum,Durasi(mnt),Status,Offline Sync\n",
     );
     for r in rows {
-        let cin = r.clock_in_at.map(|t| t.to_rfc3339()).unwrap_or_default();
-        let cout = r.clock_out_at.map(|t| t.to_rfc3339()).unwrap_or_default();
         csv.push_str(&format!(
             "{},{},\"{}\",\"{}\",\"{}\",{},{},{:.1},{:.2},{},{},{}\n",
             r.work_date,
@@ -453,8 +460,8 @@ pub async fn export_attendance_csv(
             r.full_name.replace('"', "\"\""),
             r.department_name.replace('"', "\"\""),
             r.office_name.unwrap_or_default().replace('"', "\"\""),
-            cin,
-            cout,
+            r.clock_in_at.unwrap_or_default(),
+            r.clock_out_at.unwrap_or_default(),
             r.clock_in_distance_meters.unwrap_or(0.0),
             r.clock_in_smile_score.unwrap_or(0.0),
             r.work_duration_minutes.unwrap_or(0),
@@ -489,64 +496,75 @@ pub async fn generate_monthly_payslips(
     require_hr_admin(&auth)?;
     let period = payload.period_month.trim();
     if period.len() != 7 || !period.contains('-') {
-        return Err(AppError::BadRequest(
-            "Format period_month harus YYYY-MM".into(),
-        ));
+        return Err(AppError::BadRequest("Format period_month harus YYYY-MM".into()));
     }
 
-    let inserted = sqlx::query(
-        r#"
-        INSERT INTO payslips (
-            employee_id, period_month, basic_salary, allowances, overtime_pay,
-            pph21_tax, bpjs_kesehatan, bpjs_ketenagakerjaan, loan_deduction, net_salary
+    let active_employees: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, role FROM employees WHERE is_active = 1")
+            .fetch_all(&state.db)
+            .await?;
+
+    let prefix = format!("{period}%");
+    let mut generated_count = 0u64;
+
+    for (emp_id, role) in active_employees {
+        let basic = match role.as_str() {
+            "hr_admin" => 18_000_000.0,
+            "manager" => 22_000_000.0,
+            _ => 12_500_000.0,
+        };
+        let allowances = 2_500_000.0;
+        let ot_minutes: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(duration_minutes), 0) FROM overtime_requests WHERE employee_id = ? AND status = 'approved' AND work_date LIKE ?",
         )
-        SELECT
-            e.id,
-            $1,
-            CASE WHEN e.role = 'hr_admin' THEN 18000000 WHEN e.role = 'manager' THEN 22000000 ELSE 12500000 END,
-            2500000,
-            COALESCE((
-                SELECT SUM(duration_minutes) / 60.0 * 75000.0
-                FROM overtime_requests o
-                WHERE o.employee_id = e.id AND o.status = 'approved'
-                  AND TO_CHAR(o.work_date, 'YYYY-MM') = $1
-            ), 0.0),
-            CASE WHEN e.role = 'manager' THEN 1450000 ELSE 620000 END,
-            120000,
-            375000,
-            COALESCE((
-                SELECT SUM(monthly_installment)
-                FROM employee_loans l
-                WHERE l.employee_id = e.id AND l.status IN ('approved', 'active')
-            ), 0.0),
-            (CASE WHEN e.role = 'hr_admin' THEN 18000000 WHEN e.role = 'manager' THEN 22000000 ELSE 12500000 END
-             + 2500000
-             + COALESCE((
-                SELECT SUM(duration_minutes) / 60.0 * 75000.0
-                FROM overtime_requests o
-                WHERE o.employee_id = e.id AND o.status = 'approved'
-                  AND TO_CHAR(o.work_date, 'YYYY-MM') = $1
-             ), 0.0)
-             - CASE WHEN e.role = 'manager' THEN 1450000 ELSE 620000 END
-             - 120000 - 375000
-             - COALESCE((
-                SELECT SUM(monthly_installment)
-                FROM employee_loans l
-                WHERE l.employee_id = e.id AND l.status IN ('approved', 'active')
-             ), 0.0))
-        FROM employees e
-        WHERE e.is_active = TRUE
-        ON CONFLICT (employee_id, period_month) DO NOTHING
-        "#,
-    )
-    .bind(period)
-    .execute(&state.db)
-    .await?;
+        .bind(&emp_id)
+        .bind(&prefix)
+        .fetch_one(&state.db)
+        .await?;
+        let overtime_pay = (ot_minutes as f64 / 60.0) * 75_000.0;
+
+        let pph21 = if role == "manager" { 1_450_000.0 } else { 620_000.0 };
+        let bpjs_kes = 120_000.0;
+        let bpjs_tk = 375_000.0;
+        let loan_deduction: f64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(monthly_installment), 0.0) FROM employee_loans WHERE employee_id = ? AND status IN ('approved', 'active')",
+        )
+        .bind(&emp_id)
+        .fetch_one(&state.db)
+        .await?;
+
+        let net_salary = (basic + allowances + overtime_pay - pph21 - bpjs_kes - bpjs_tk - loan_deduction).max(0.0);
+        let pid = Uuid::new_v4().to_string();
+
+        let res = sqlx::query(
+            r#"
+            INSERT OR IGNORE INTO payslips (
+                id, employee_id, period_month, basic_salary, allowances, overtime_pay,
+                pph21_tax, bpjs_kesehatan, bpjs_ketenagakerjaan, loan_deduction, net_salary
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            "#,
+        )
+        .bind(&pid)
+        .bind(&emp_id)
+        .bind(period)
+        .bind(basic)
+        .bind(allowances)
+        .bind(overtime_pay)
+        .bind(pph21)
+        .bind(bpjs_kes)
+        .bind(bpjs_tk)
+        .bind(loan_deduction)
+        .bind(net_salary)
+        .execute(&state.db)
+        .await?;
+
+        generated_count += res.rows_affected();
+    }
 
     Ok(Json(serde_json::json!({
         "period_month": period,
-        "generated_count": inserted.rows_affected(),
-        "message": format!("Berhasil generate {} slip gaji untuk periode {}", inserted.rows_affected(), period)
+        "generated_count": generated_count,
+        "message": format!("Berhasil generate {} slip gaji untuk periode {}", generated_count, period)
     })))
 }
 
@@ -564,24 +582,20 @@ pub async fn create_announcement(
 ) -> AppResult<Json<serde_json::Value>> {
     require_hr_admin(&auth)?;
     if payload.title.trim().len() < 3 || payload.content.trim().len() < 5 {
-        return Err(AppError::BadRequest(
-            "Judul dan isi pengumuman wajib diisi".into(),
-        ));
+        return Err(AppError::BadRequest("Judul dan isi pengumuman wajib diisi".into()));
     }
 
-    let id: Uuid = sqlx::query_scalar(
-        r#"
-        INSERT INTO announcements (title, category, content, is_pinned, published_by)
-        VALUES ($1, $2, $3, $4, $5)
-        RETURNING id
-        "#,
+    let id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO announcements (id, title, category, content, is_pinned, published_by) VALUES (?, ?, ?, ?, ?, ?)",
     )
+    .bind(&id)
     .bind(payload.title.trim())
     .bind(payload.category.trim())
     .bind(payload.content.trim())
     .bind(payload.is_pinned.unwrap_or(false))
-    .bind(auth.id)
-    .fetch_one(&state.db)
+    .bind(&auth.id)
+    .execute(&state.db)
     .await?;
 
     Ok(Json(serde_json::json!({

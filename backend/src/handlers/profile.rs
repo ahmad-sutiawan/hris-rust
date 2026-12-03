@@ -8,7 +8,7 @@ use crate::{
     error::{AppError, AppResult},
     middleware::auth::{hash_password, verify_password, AuthUser},
     models::{ChangePasswordRequest, PersonalProfileDto, UpdateProfileRequest},
-    services::storage::upload_object,
+    services::storage::save_local_file,
     state::AppState,
 };
 
@@ -22,7 +22,7 @@ pub async fn get_my_profile(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> AppResult<Json<PersonalProfileDto>> {
-    let profile = fetch_profile(&state, auth.id).await?;
+    let profile = fetch_profile(&state, &auth.id).await?;
     Ok(Json(profile))
 }
 
@@ -42,14 +42,14 @@ pub async fn update_my_profile(
         r#"
         UPDATE employees
         SET
-            phone = COALESCE($1, phone),
-            address = COALESCE($2, address),
-            date_of_birth = COALESCE($3, date_of_birth),
-            gender = COALESCE($4, gender),
-            emergency_contact_name = COALESCE($5, emergency_contact_name),
-            emergency_contact_phone = COALESCE($6, emergency_contact_phone),
-            updated_at = NOW()
-        WHERE id = $7
+            phone = COALESCE(?, phone),
+            address = COALESCE(?, address),
+            date_of_birth = COALESCE(?, date_of_birth),
+            gender = COALESCE(?, gender),
+            emergency_contact_name = COALESCE(?, emergency_contact_name),
+            emergency_contact_phone = COALESCE(?, emergency_contact_phone),
+            updated_at = datetime('now')
+        WHERE id = ?
         "#,
     )
     .bind(payload.phone)
@@ -58,11 +58,11 @@ pub async fn update_my_profile(
     .bind(payload.gender)
     .bind(payload.emergency_contact_name)
     .bind(payload.emergency_contact_phone)
-    .bind(auth.id)
+    .bind(&auth.id)
     .execute(&state.db)
     .await?;
 
-    let profile = fetch_profile(&state, auth.id).await?;
+    let profile = fetch_profile(&state, &auth.id).await?;
     Ok(Json(profile))
 }
 
@@ -103,15 +103,15 @@ pub async fn upload_avatar(
     let bytes = avatar_bytes.ok_or_else(|| AppError::BadRequest("File avatar wajib diunggah".into()))?;
     let ext = if content_type.contains("png") { "png" } else { "jpg" };
     let key = format!("avatars/{}/{}.{}", auth.id, Uuid::new_v4(), ext);
-    let avatar_url = upload_object(&state.s3, &state.config, &key, bytes, &content_type).await?;
+    let avatar_url = save_local_file(&state.config, &key, bytes).await?;
 
-    sqlx::query("UPDATE employees SET avatar_url = $1, updated_at = NOW() WHERE id = $2")
+    sqlx::query("UPDATE employees SET avatar_url = ?, updated_at = datetime('now') WHERE id = ?")
         .bind(&avatar_url)
-        .bind(auth.id)
+        .bind(&auth.id)
         .execute(&state.db)
         .await?;
 
-    let profile = fetch_profile(&state, auth.id).await?;
+    let profile = fetch_profile(&state, &auth.id).await?;
     Ok(Json(profile))
 }
 
@@ -128,14 +128,11 @@ pub async fn change_password(
     Json(payload): Json<ChangePasswordRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
     if payload.new_password.len() < 8 {
-        return Err(AppError::BadRequest(
-            "Password baru minimal 8 karakter".into(),
-        ));
+        return Err(AppError::BadRequest("Password baru minimal 8 karakter".into()));
     }
-
     let current_hash: String =
-        sqlx::query_scalar("SELECT password_hash FROM employees WHERE id = $1")
-            .bind(auth.id)
+        sqlx::query_scalar("SELECT password_hash FROM employees WHERE id = ?")
+            .bind(&auth.id)
             .fetch_one(&state.db)
             .await?;
 
@@ -144,18 +141,16 @@ pub async fn change_password(
     }
 
     let new_hash = hash_password(&payload.new_password)?;
-    sqlx::query("UPDATE employees SET password_hash = $1, updated_at = NOW() WHERE id = $2")
+    sqlx::query("UPDATE employees SET password_hash = ?, updated_at = datetime('now') WHERE id = ?")
         .bind(&new_hash)
-        .bind(auth.id)
+        .bind(&auth.id)
         .execute(&state.db)
         .await?;
 
-    Ok(Json(serde_json::json!({
-        "message": "Password berhasil diperbarui"
-    })))
+    Ok(Json(serde_json::json!({ "message": "Password berhasil diperbarui" })))
 }
 
-async fn fetch_profile(state: &AppState, employee_id: Uuid) -> AppResult<PersonalProfileDto> {
+async fn fetch_profile(state: &AppState, employee_id: &str) -> AppResult<PersonalProfileDto> {
     let profile: PersonalProfileDto = sqlx::query_as(
         r#"
         SELECT
@@ -171,12 +166,11 @@ async fn fetch_profile(state: &AppState, employee_id: Uuid) -> AppResult<Persona
         JOIN office_locations o ON o.id = e.office_location_id
         JOIN work_shifts ws ON ws.id = e.shift_id
         LEFT JOIN employees m ON m.id = e.manager_id
-        WHERE e.id = $1
+        WHERE e.id = ?
         "#,
     )
     .bind(employee_id)
     .fetch_one(&state.db)
     .await?;
-
     Ok(profile)
 }

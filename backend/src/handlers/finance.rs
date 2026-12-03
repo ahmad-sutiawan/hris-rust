@@ -11,7 +11,7 @@ use crate::{
     models::enterprise::{
         CreateLoanRequest, EmployeeLoanDto, PayslipDto, ReimbursementDto, VerifyPinRequest,
     },
-    services::storage::upload_object,
+    services::storage::save_local_file,
     state::AppState,
 };
 
@@ -27,8 +27,8 @@ pub async fn verify_payslip_pin(
     State(state): State<AppState>,
     Json(payload): Json<VerifyPinRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let pin: String = sqlx::query_scalar("SELECT payslip_pin FROM employees WHERE id = $1")
-        .bind(auth.id)
+    let pin: String = sqlx::query_scalar("SELECT payslip_pin FROM employees WHERE id = ?")
+        .bind(&auth.id)
         .fetch_one(&state.db)
         .await?;
 
@@ -61,11 +61,11 @@ pub async fn list_my_payslips(
         FROM payslips p
         JOIN employees e ON e.id = p.employee_id
         JOIN departments d ON d.id = e.department_id
-        WHERE p.employee_id = $1
+        WHERE p.employee_id = ?
         ORDER BY p.period_month DESC
         "#,
     )
-    .bind(auth.id)
+    .bind(&auth.id)
     .fetch_all(&state.db)
     .await?;
 
@@ -81,7 +81,7 @@ pub async fn list_my_payslips(
 pub async fn get_payslip_detail(
     auth: AuthUser,
     State(state): State<AppState>,
-    Path(id): Path<Uuid>,
+    Path(id): Path<String>,
 ) -> AppResult<Json<PayslipDto>> {
     let item: Option<PayslipDto> = sqlx::query_as(
         r#"
@@ -93,11 +93,11 @@ pub async fn get_payslip_detail(
         FROM payslips p
         JOIN employees e ON e.id = p.employee_id
         JOIN departments d ON d.id = e.department_id
-        WHERE p.id = $1 AND p.employee_id = $2
+        WHERE p.id = ? AND p.employee_id = ?
         "#,
     )
-    .bind(id)
-    .bind(auth.id)
+    .bind(&id)
+    .bind(&auth.id)
     .fetch_optional(&state.db)
     .await?;
 
@@ -121,7 +121,7 @@ pub async fn submit_reimbursement(
     let mut amount: Option<f64> = None;
     let mut expense_date: Option<NaiveDate> = None;
     let mut description: Option<String> = None;
-    let mut receipt: Option<(Vec<u8>, String, String)> = None;
+    let mut receipt: Option<(Vec<u8>, String)> = None;
 
     while let Some(field) = multipart
         .next_field()
@@ -144,14 +144,13 @@ pub async fn submit_reimbursement(
                 }
             }
             "receipt" => {
-                let ct = field.content_type().unwrap_or("image/jpeg").to_string();
                 let fname = field.file_name().unwrap_or("receipt.jpg").to_string();
                 let bytes = field
                     .bytes()
                     .await
                     .map_err(|e| AppError::BadRequest(format!("Gagal membaca struk: {e}")))?;
                 if !bytes.is_empty() {
-                    receipt = Some((bytes.to_vec(), ct, fname));
+                    receipt = Some((bytes.to_vec(), fname));
                 }
             }
             _ => {}
@@ -161,35 +160,38 @@ pub async fn submit_reimbursement(
     if title.len() < 3 {
         return Err(AppError::BadRequest("Judul klaim minimal 3 karakter".into()));
     }
-    let amount = amount.filter(|a| *a > 0.0).ok_or_else(|| {
-        AppError::BadRequest("Nominal klaim harus lebih besar dari 0".into())
-    })?;
+    let amount = amount
+        .filter(|a| *a > 0.0)
+        .ok_or_else(|| AppError::BadRequest("Nominal klaim harus lebih besar dari 0".into()))?;
     let expense_date = expense_date
-        .ok_or_else(|| AppError::BadRequest("expense_date wajib format YYYY-MM-DD".into()))?;
+        .ok_or_else(|| AppError::BadRequest("expense_date wajib format YYYY-MM-DD".into()))?
+        .format("%Y-%m-%d")
+        .to_string();
 
-    let receipt_url = if let Some((bytes, ct, fname)) = receipt {
+    let receipt_url = if let Some((bytes, fname)) = receipt {
         let ext = fname.rsplit('.').next().unwrap_or("jpg");
         let key = format!("reimbursements/{}/{}.{}", auth.id, Uuid::new_v4(), ext);
-        Some(upload_object(&state.s3, &state.config, &key, bytes, &ct).await?)
+        Some(save_local_file(&state.config, &key, bytes).await?)
     } else {
         None
     };
 
-    let id: Uuid = sqlx::query_scalar(
+    let id = Uuid::new_v4().to_string();
+    sqlx::query(
         r#"
-        INSERT INTO reimbursement_claims (employee_id, category, title, amount, expense_date, receipt_url, description)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
-        RETURNING id
+        INSERT INTO reimbursement_claims (id, employee_id, category, title, amount, expense_date, receipt_url, description)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         "#,
     )
-    .bind(auth.id)
+    .bind(&id)
+    .bind(&auth.id)
     .bind(&category)
     .bind(&title)
     .bind(amount)
-    .bind(expense_date)
+    .bind(&expense_date)
     .bind(&receipt_url)
     .bind(&description)
-    .fetch_one(&state.db)
+    .execute(&state.db)
     .await?;
 
     let dto: ReimbursementDto = sqlx::query_as(
@@ -199,10 +201,10 @@ pub async fn submit_reimbursement(
                r.rejection_reason, r.created_at
         FROM reimbursement_claims r
         JOIN employees e ON e.id = r.employee_id
-        WHERE r.id = $1
+        WHERE r.id = ?
         "#,
     )
-    .bind(id)
+    .bind(&id)
     .fetch_one(&state.db)
     .await?;
 
@@ -226,11 +228,11 @@ pub async fn list_my_reimbursements(
                r.rejection_reason, r.created_at
         FROM reimbursement_claims r
         JOIN employees e ON e.id = r.employee_id
-        WHERE r.employee_id = $1
+        WHERE r.employee_id = ?
         ORDER BY r.created_at DESC
         "#,
     )
-    .bind(auth.id)
+    .bind(&auth.id)
     .fetch_all(&state.db)
     .await?;
 
@@ -250,9 +252,7 @@ pub async fn submit_loan(
     Json(payload): Json<CreateLoanRequest>,
 ) -> AppResult<Json<EmployeeLoanDto>> {
     if payload.amount < 100_000.0 {
-        return Err(AppError::BadRequest(
-            "Nominal pinjaman minimal Rp 100.000".into(),
-        ));
+        return Err(AppError::BadRequest("Nominal pinjaman minimal Rp 100.000".into()));
     }
     if !(1..=36).contains(&payload.tenor_months) {
         return Err(AppError::BadRequest(
@@ -264,20 +264,21 @@ pub async fn submit_loan(
     }
 
     let monthly_installment = (payload.amount / payload.tenor_months as f64).ceil();
+    let id = Uuid::new_v4().to_string();
 
-    let id: Uuid = sqlx::query_scalar(
+    sqlx::query(
         r#"
-        INSERT INTO employee_loans (employee_id, amount, tenor_months, interest_rate, monthly_installment, reason)
-        VALUES ($1, $2, $3, 0.0, $4, $5)
-        RETURNING id
+        INSERT INTO employee_loans (id, employee_id, amount, tenor_months, interest_rate, monthly_installment, reason)
+        VALUES (?, ?, ?, ?, 0.0, ?, ?)
         "#,
     )
-    .bind(auth.id)
+    .bind(&id)
+    .bind(&auth.id)
     .bind(payload.amount)
     .bind(payload.tenor_months)
     .bind(monthly_installment)
     .bind(payload.reason.trim())
-    .fetch_one(&state.db)
+    .execute(&state.db)
     .await?;
 
     let dto: EmployeeLoanDto = sqlx::query_as(
@@ -287,10 +288,10 @@ pub async fn submit_loan(
                l.reason, l.status, l.rejection_reason, l.created_at
         FROM employee_loans l
         JOIN employees e ON e.id = l.employee_id
-        WHERE l.id = $1
+        WHERE l.id = ?
         "#,
     )
-    .bind(id)
+    .bind(&id)
     .fetch_one(&state.db)
     .await?;
 
@@ -314,11 +315,11 @@ pub async fn list_my_loans(
                l.reason, l.status, l.rejection_reason, l.created_at
         FROM employee_loans l
         JOIN employees e ON e.id = l.employee_id
-        WHERE l.employee_id = $1
+        WHERE l.employee_id = ?
         ORDER BY l.created_at DESC
         "#,
     )
-    .bind(auth.id)
+    .bind(&auth.id)
     .fetch_all(&state.db)
     .await?;
 

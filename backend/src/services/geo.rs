@@ -53,7 +53,7 @@ mod tests {
     #[test]
     fn test_find_nearest_office() {
         let jakarta = OfficeLocationDto {
-            id: Uuid::new_v4(),
+            id: Uuid::new_v4().to_string(),
             name: "Jakarta".into(),
             address: "SCBD".into(),
             latitude: -6.225014,
@@ -62,7 +62,7 @@ mod tests {
             is_active: true,
         };
         let bandung = OfficeLocationDto {
-            id: Uuid::new_v4(),
+            id: Uuid::new_v4().to_string(),
             name: "Bandung".into(),
             address: "Dago".into(),
             latitude: -6.891480,

@@ -1,5 +1,4 @@
 use axum::{extract::State, Json};
-use redis::AsyncCommands;
 use serde::Serialize;
 use utoipa::ToSchema;
 
@@ -9,7 +8,7 @@ use crate::{error::AppResult, state::AppState};
 pub struct HealthResponse {
     pub status: String,
     pub database: String,
-    pub redis: String,
+    pub storage: String,
     pub version: String,
 }
 
@@ -24,26 +23,18 @@ pub async fn health_check(State(state): State<AppState>) -> AppResult<Json<Healt
         .fetch_one(&state.db)
         .await
     {
-        Ok(_) => "ok",
+        Ok(_) => "sqlite_ok",
         Err(_) => "error",
-    };
-
-    let mut redis_conn = state.redis.clone();
-    let redis_status = match redis_conn.get::<_, Option<String>>("health:ping").await {
-        Ok(_) => "ok",
-        Err(_) => "error",
-    };
-
-    let overall = if db_status == "ok" && redis_status == "ok" {
-        "healthy"
-    } else {
-        "degraded"
     };
 
     Ok(Json(HealthResponse {
-        status: overall.to_string(),
+        status: if db_status == "sqlite_ok" {
+            "healthy".into()
+        } else {
+            "degraded".into()
+        },
         database: db_status.to_string(),
-        redis: redis_status.to_string(),
+        storage: "local_volume".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
     }))
 }
