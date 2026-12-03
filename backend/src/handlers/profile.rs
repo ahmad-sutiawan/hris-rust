@@ -8,7 +8,7 @@ use crate::{
     error::{AppError, AppResult},
     middleware::auth::{hash_password, verify_password, AuthUser},
     models::{ChangePasswordRequest, PersonalProfileDto, UpdateProfileRequest},
-    services::storage::save_local_file,
+    services::storage::{save_local_file, validate_upload_magic_bytes},
     state::AppState,
 };
 
@@ -78,7 +78,6 @@ pub async fn upload_avatar(
     mut multipart: Multipart,
 ) -> AppResult<Json<PersonalProfileDto>> {
     let mut avatar_bytes: Option<Vec<u8>> = None;
-    let mut content_type = "image/jpeg".to_string();
 
     while let Some(field) = multipart
         .next_field()
@@ -86,9 +85,6 @@ pub async fn upload_avatar(
         .map_err(|e| AppError::BadRequest(format!("Multipart error: {e}")))?
     {
         if field.name() == Some("avatar") {
-            if let Some(ct) = field.content_type() {
-                content_type = ct.to_string();
-            }
             let bytes = field
                 .bytes()
                 .await
@@ -101,7 +97,7 @@ pub async fn upload_avatar(
     }
 
     let bytes = avatar_bytes.ok_or_else(|| AppError::BadRequest("File avatar wajib diunggah".into()))?;
-    let ext = if content_type.contains("png") { "png" } else { "jpg" };
+    let ext = validate_upload_magic_bytes(&bytes, false)?;
     let key = format!("avatars/{}/{}.{}", auth.id, Uuid::new_v4(), ext);
     let avatar_url = save_local_file(&state.config, &key, bytes).await?;
 
@@ -160,7 +156,8 @@ async fn fetch_profile(state: &AppState, employee_id: &str) -> AppResult<Persona
             ws.name AS shift_name, ws.start_time AS shift_start_time, ws.end_time AS shift_end_time,
             m.full_name AS manager_name,
             e.employment_status, e.join_date, e.date_of_birth, e.gender,
-            e.address, e.emergency_contact_name, e.emergency_contact_phone
+            e.address, e.emergency_contact_name, e.emergency_contact_phone,
+            e.bound_device_name
         FROM employees e
         JOIN departments d ON d.id = e.department_id
         JOIN office_locations o ON o.id = e.office_location_id

@@ -41,6 +41,64 @@ class EnterpriseRepository {
     }
   }
 
+  Future<List<ShiftSwapItem>> fetchMyShiftSwaps() async {
+    try {
+      final resp = await _dio.get('/api/v1/time/shift-swaps');
+      return (resp.data as List<dynamic>)
+          .map((e) => ShiftSwapItem.fromJson(e as Map<String, dynamic>))
+          .toList();
+    } on DioException catch (e) {
+      throw ApiException.fromDioError(e);
+    }
+  }
+
+  Future<List<AttendanceCorrectionItem>> fetchMyCorrections() async {
+    try {
+      final resp = await _dio.get('/api/v1/attendance/corrections/my');
+      return (resp.data as List<dynamic>)
+          .map(
+            (e) => AttendanceCorrectionItem.fromJson(e as Map<String, dynamic>),
+          )
+          .toList();
+    } on DioException catch (e) {
+      throw ApiException.fromDioError(e);
+    }
+  }
+
+  Future<void> createAttendanceCorrection({
+    required String workDate,
+    String? requestedClockIn,
+    String? requestedClockOut,
+    required String reason,
+  }) async {
+    try {
+      await _dio.post('/api/v1/attendance/corrections', data: {
+        'work_date': workDate,
+        if (requestedClockIn != null && requestedClockIn.isNotEmpty)
+          'requested_clock_in': requestedClockIn,
+        if (requestedClockOut != null && requestedClockOut.isNotEmpty)
+          'requested_clock_out': requestedClockOut,
+        'reason': reason,
+      });
+    } on DioException catch (e) {
+      throw ApiException.fromDioError(e);
+    }
+  }
+
+  Future<void> changePayslipPin({
+    required String currentPin,
+    required String newPin,
+  }) async {
+    try {
+      await _dio.post('/api/v1/payroll/pin/change', data: {
+        'current_pin': currentPin,
+        'new_pin': newPin,
+      });
+    } on DioException catch (e) {
+      throw ApiException.fromDioError(e);
+    }
+  }
+
   Future<List<OvertimeItem>> fetchMyOvertime() async {
     try {
       final resp = await _dio.get('/api/v1/time/overtime/my');
@@ -246,10 +304,13 @@ class EnterpriseRepository {
     required String kind,
     required String id,
     required String action,
+    String? rejectionReason,
   }) async {
     try {
       await _dio.post('/api/v1/manager/approvals/$kind/$id/decision', data: {
         'action': action,
+        if (rejectionReason != null && rejectionReason.isNotEmpty)
+          'rejection_reason': rejectionReason,
       });
     } on DioException catch (e) {
       throw ApiException.fromDioError(e);
@@ -266,6 +327,12 @@ final announcementsProvider = FutureProvider<List<AnnouncementItem>>(
 );
 final myOvertimeProvider = FutureProvider<List<OvertimeItem>>(
   (ref) => ref.watch(enterpriseRepoProvider).fetchMyOvertime(),
+);
+final myShiftSwapsProvider = FutureProvider<List<ShiftSwapItem>>(
+  (ref) => ref.watch(enterpriseRepoProvider).fetchMyShiftSwaps(),
+);
+final myCorrectionsProvider = FutureProvider<List<AttendanceCorrectionItem>>(
+  (ref) => ref.watch(enterpriseRepoProvider).fetchMyCorrections(),
 );
 final payslipsProvider = FutureProvider<List<PayslipItem>>(
   (ref) => ref.watch(enterpriseRepoProvider).fetchPayslips(),

@@ -174,59 +174,110 @@ class _ClientVisitsTab extends ConsumerWidget {
 class _KpiTab extends ConsumerWidget {
   const _KpiTab();
 
+  Future<void> _showUpdateDialog(
+    BuildContext context,
+    WidgetRef ref,
+    String id,
+    String title,
+    double currentVal,
+    String unit,
+  ) async {
+    final ctrl = TextEditingController(text: currentVal.toString());
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Update Capaian KPI\n$title', style: const TextStyle(fontSize: 15)),
+        content: TextField(
+          controller: ctrl,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: InputDecoration(labelText: 'Nilai Aktual ($unit)'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              final val = double.tryParse(ctrl.text.trim());
+              if (val == null) return;
+              await ref.read(enterpriseRepoProvider).updateKpiProgress(id, val);
+              ref.invalidate(kpisProvider);
+              HapticFeedback.mediumImpact();
+              if (ctx.mounted) Navigator.of(ctx).pop();
+            },
+            child: const Text('Simpan'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final kpisAsync = ref.watch(kpisProvider);
-    return kpisAsync.when(
-      loading: () => const Center(child: CircularProgressIndicator()),
-      error: (err, _) => Center(child: Text('Gagal memuat KPI: $err')),
-      data: (items) => ListView.separated(
-        padding: const EdgeInsets.all(16),
-        itemCount: items.length,
-        separatorBuilder: (_, __) => const SizedBox(height: 12),
-        itemBuilder: (_, i) {
-          final k = items[i];
-          final pct = (k.progressRatio * 100).round();
-          return Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Expanded(
-                        child: Text(k.title,
-                            style: const TextStyle(fontWeight: FontWeight.w700)),
-                      ),
-                      Chip(label: Text('Bobot ${k.weightPercent.toStringAsFixed(0)}%')),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  LinearProgressIndicator(
-                    value: k.progressRatio,
-                    minHeight: 8,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'Capaian: ${k.actualValue} / ${k.targetValue} ${k.metricUnit} ($pct%)',
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                      Text(k.period,
-                          style: const TextStyle(
-                              fontSize: 12, color: AppColors.textMuted)),
-                    ],
-                  ),
-                ],
+    return RefreshIndicator(
+      onRefresh: () => ref.refresh(kpisProvider.future),
+      child: kpisAsync.when(
+        loading: () => const Center(child: CircularProgressIndicator()),
+        error: (err, _) => Center(child: Text('Gagal memuat KPI: $err')),
+        data: (items) => ListView.separated(
+          padding: const EdgeInsets.all(16),
+          itemCount: items.length,
+          separatorBuilder: (_, __) => const SizedBox(height: 12),
+          itemBuilder: (_, i) {
+            final k = items[i];
+            final pct = (k.progressRatio * 100).round();
+            return Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Text(k.title,
+                              style: const TextStyle(fontWeight: FontWeight.w700)),
+                        ),
+                        Chip(label: Text('Bobot ${k.weightPercent.toStringAsFixed(0)}%')),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    LinearProgressIndicator(
+                      value: k.progressRatio,
+                      minHeight: 8,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Capaian: ${k.actualValue} / ${k.targetValue} ${k.metricUnit} ($pct%)',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        TextButton.icon(
+                          onPressed: () => _showUpdateDialog(
+                            context,
+                            ref,
+                            k.id,
+                            k.title,
+                            k.actualValue,
+                            k.metricUnit,
+                          ),
+                          icon: const Icon(Icons.edit_rounded, size: 15),
+                          label: const Text('Update'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }

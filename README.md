@@ -1,43 +1,44 @@
-# HRIS Attendance System (Rust + Flutter + Docker)
+# HRIS Enterprise Attendance System (Rust + Flutter + React Admin + Docker)
 
-Sistem HRIS modern dan *scalable* berbasis **Rust (Axum + SQLx + PostgreSQL + Redis + MinIO)** untuk backend yang dibungkus **Docker**, dan **Flutter (Riverpod + Google ML Kit Face Detection + Geolocator)** untuk aplikasi mobile.
+Sistem HRIS modern, cepat, dan *scalable* berbasis **Rust (Axum + SQLx)**, **Web Admin Panel HRD (React + Vite + Tailwind + Nginx)**, dan **Aplikasi Mobile (Flutter + Google ML Kit Active Face Liveness + Geolocator)**.
 
-## Fitur Utama (Fase 1)
-1. **Clock In / Clock Out Canggih**:
-   - Deteksi wajah *real-time* (tepat 1 wajah, mata terbuka).
-   - **Verifikasi Senyum (*Smile Liveness*)** dengan auto-capture & skor liveness tervalidasi ganda di server Rust.
-   - **Validasi Lokasi & Radius Kantor** (Haversine *server-side* & *client-side*, anti Fake GPS / Mock Location).
-   - Penyimpanan foto selfie bukti absensi di **MinIO (S3-compatible)**.
-2. **Pengajuan Cuti (*Leave Management*)**:
-   - Saldo cuti per jenis (Cuti Tahunan, Sakit, Izin Khusus, Unpaid).
-   - Pengajuan cuti dengan lampiran, *half-day*, validasi kuota & overlap tanggal.
-   - Pembatalan cuti & tab **Persetujuan Tim** untuk Manager/HR Admin.
-3. **Direktori Karyawan (Ala Talenta Mobile)**:
-   - Pencarian *real-time*, filter departemen, status hadir hari ini, detail rekan kerja, serta aksi cepat Telepon / WhatsApp / Email.
-4. **Detail Personal Pribadi**:
-   - Informasi pribadi & kepegawaian lengkap, edit data pribadi, ganti foto profil, dan ganti password.
+Database saat ini menggunakan **SQLite WAL Mode** dengan sintaks ANSI SQL portabel yang siap dipindahkan ke **MySQL 8**, serta penyimpanan file upload di volume lokal `/uploads` — sehingga seluruh stack Web & Backend berjalan ringan hanya dengan **2 container Docker (`api` + `web`)**.
 
 ---
 
-## Cara Menjalankan Backend (Docker)
+## Fitur Utama
+
+1. **Keamanan & Absensi Anti-Manipulasi**:
+   - **Active Biometric Liveness**: Kedipan mata / gerakan kepala + verifikasi senyum + 1 wajah.
+   - **Anti-Fake GPS & Anti-Root/Jailbreak**: Deteksi `isMocked` & perangkat root/jailbreak.
+   - **Geofencing Multi-Lokasi**: Validasi jarak **Haversine** di server Rust untuk Kantor Pusat, Cabang, dan Proyek.
+   - **Device Binding & Rate Limiting**: Penguncian 1 akun ke 1 perangkat fisik, Argon2id password & PIN hashing, validasi *magic-bytes* file upload, serta rate-limiter anti brute-force.
+   - **Mode Offline Terenkripsi**: Antrean lokal terenkripsi (`FlutterSecureStorage`) + auto-sync saat online.
+2. **Manajemen Waktu**: Live attendance log + durasi kerja, koreksi absensi (*attendance correction*), jadwal shift bulanan, tukar shift, cuti & izin, serta lembur (*overtime*).
+3. **Keuangan & Benefit**: Slip Gaji Digital (*e-Payslip*) ber-PIN Argon2 + **unduh PDF**, reimbursement struk kamera, dan simulasi pinjaman karyawan.
+4. **Kinerja & Operasional**: Kunjungan klien (*client visit* + foto + GPS), pantauan & update capaian KPI, direktori karyawan ala Talenta, dan pengumuman HRD.
+5. **Manager Self-Service & HRD Web Admin Portal**: Live Team Monitoring, Unified Approval Center (6 kategori), CRUD Karyawan + Reset Device Binding, Geofencing 1-Klik GPS Browser, Generate Payroll, dan Export Laporan Absensi CSV.
+
+---
+
+## Cara Menjalankan Web Admin + Backend (Docker)
 
 ```bash
-cp .env.example .env
+cp -n .env.example .env
 docker compose up -d --build
 ```
 
-- **Web Admin Panel HRD**: `http://localhost:3000` (Login: `hr@hris.local` / `password123`)
-- **Rust API**: `http://localhost:8080`
-- **Health Check**: `http://localhost:8080/health`
-- **Swagger / OpenAPI Docs**: `http://localhost:8080/swagger-ui`
-- **MinIO Console**: `http://localhost:9001` (`minioadmin` / `minioadmin123`)
+- **Web Admin Panel HRD**: http://localhost:3000
+- **Rust API**: http://localhost:8080
+- **Health Check**: http://localhost:8080/health
+- **Swagger / OpenAPI Docs**: http://localhost:8080/swagger-ui
 
-### Akun Demo (Password: `password123`)
+### Akun Demo (Password: `password123` | PIN Slip Gaji: `123456`)
 | Role | Email | NIK |
 | :--- | :--- | :--- |
-| Karyawan | `employee@hris.local` | `EMP-003` |
-| Manager | `manager@hris.local` | `EMP-002` |
 | HR Admin | `hr@hris.local` | `EMP-001` |
+| Manager | `manager@hris.local` | `EMP-002` |
+| Karyawan | `employee@hris.local` | `EMP-003` |
 
 ---
 

@@ -24,23 +24,66 @@ class TimeManagementScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     return DefaultTabController(
-      length: 2,
+      length: 3,
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Jadwal Shift & Lembur'),
           bottom: const TabBar(
             tabs: [
               Tab(text: 'Jadwal Shift'),
-              Tab(text: 'Lembur (Overtime)'),
+              Tab(text: 'Tukar Shift'),
+              Tab(text: 'Lembur'),
             ],
           ),
         ),
         body: const TabBarView(
           children: [
             _ShiftCalendarTab(),
+            _ShiftSwapHistoryTab(),
             _OvertimeTab(),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _ShiftSwapHistoryTab extends ConsumerWidget {
+  const _ShiftSwapHistoryTab();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final swapsAsync = ref.watch(myShiftSwapsProvider);
+    return RefreshIndicator(
+      onRefresh: () => ref.refresh(myShiftSwapsProvider.future),
+      child: swapsAsync.when(
+        loading: () => const Center(child: CircularProgressIndicator()),
+        error: (err, _) => Center(child: Text('Gagal memuat tukar shift: $err')),
+        data: (items) => items.isEmpty
+            ? const Center(
+                child: Text(
+                  'Belum ada pengajuan tukar shift.',
+                  style: TextStyle(color: AppColors.textMuted),
+                ),
+              )
+            : ListView.separated(
+                padding: const EdgeInsets.all(16),
+                itemCount: items.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 10),
+                itemBuilder: (_, i) {
+                  final s = items[i];
+                  return Card(
+                    child: ListTile(
+                      title: Text(
+                        '${s.scheduleDate} • ${s.requesterName} ⇄ ${s.targetEmployeeName}',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      subtitle: Text(s.reason),
+                      trailing: Chip(label: Text(s.status.toUpperCase())),
+                    ),
+                  );
+                },
+              ),
       ),
     );
   }
@@ -107,6 +150,7 @@ class _ShiftCalendarTab extends ConsumerWidget {
                           scheduleDate: date,
                           reason: reasonCtrl.text.trim(),
                         );
+                    ref.invalidate(myShiftSwapsProvider);
                     HapticFeedback.mediumImpact();
                     if (ctx.mounted) Navigator.of(ctx).pop();
                     if (context.mounted) {

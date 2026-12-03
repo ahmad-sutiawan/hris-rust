@@ -122,102 +122,184 @@ class _LiveTeamMonitoringTab extends ConsumerWidget {
   }
 }
 
-class _UnifiedApprovalTab extends ConsumerWidget {
+class _UnifiedApprovalTab extends ConsumerStatefulWidget {
   const _UnifiedApprovalTab();
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final approvalsAsync = ref.watch(unifiedApprovalsProvider);
-    return RefreshIndicator(
-      onRefresh: () => ref.refresh(unifiedApprovalsProvider.future),
-      child: approvalsAsync.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (err, _) => Center(child: Text('Gagal memuat approval: $err')),
-        data: (items) {
-          if (items.isEmpty) {
-            return const Center(
-              child: Text('Semua pengajuan tim sudah diproses!'),
-            );
-          }
-          return ListView.separated(
-            padding: const EdgeInsets.all(16),
-            itemCount: items.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 12),
-            itemBuilder: (_, i) {
-              final item = items[i];
-              return Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(item.employeeName,
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.w800, fontSize: 15)),
-                          Chip(label: Text(item.kind.toUpperCase())),
-                        ],
-                      ),
-                      Text('${item.title} • ${item.subtitle}',
-                          style: const TextStyle(
-                              color: AppColors.primary,
-                              fontWeight: FontWeight.w600)),
-                      const SizedBox(height: 4),
-                      Text(item.reason, style: const TextStyle(fontSize: 13)),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: OutlinedButton(
-                              onPressed: () async {
-                                HapticFeedback.lightImpact();
-                                await ref
-                                    .read(enterpriseRepoProvider)
-                                    .decideUnifiedApproval(
-                                      kind: item.kind,
-                                      id: item.id,
-                                      action: 'reject',
-                                    );
-                                ref.invalidate(unifiedApprovalsProvider);
-                              },
-                              style: OutlinedButton.styleFrom(
-                                  foregroundColor: AppColors.danger),
-                              child: const Text('Tolak'),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: ElevatedButton(
-                              onPressed: () async {
-                                HapticFeedback.mediumImpact();
-                                await ref
-                                    .read(enterpriseRepoProvider)
-                                    .decideUnifiedApproval(
-                                      kind: item.kind,
-                                      id: item.id,
-                                      action: 'approve',
-                                    );
-                                ref.invalidate(unifiedApprovalsProvider);
-                              },
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: AppColors.success,
-                                minimumSize: const Size.fromHeight(42),
-                              ),
-                              child: const Text('Setujui'),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
-          );
-        },
+  ConsumerState<_UnifiedApprovalTab> createState() =>
+      _UnifiedApprovalTabState();
+}
+
+class _UnifiedApprovalTabState extends ConsumerState<_UnifiedApprovalTab> {
+  String _filter = 'all';
+
+  static const _categories = [
+    ('all', 'Semua'),
+    ('leave', 'Cuti'),
+    ('attendance_correction', 'Koreksi Absen'),
+    ('overtime', 'Lembur'),
+    ('reimbursement', 'Klaim'),
+    ('loan', 'Pinjaman'),
+    ('shift_swap', 'Tukar Shift'),
+  ];
+
+  Future<void> _promptReject(String kind, String id) async {
+    final ctrl = TextEditingController();
+    final reason = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Alasan Penolakan'),
+        content: TextField(
+          controller: ctrl,
+          decoration: const InputDecoration(hintText: 'Tuliskan alasan...'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(
+              ctrl.text.trim().isEmpty
+                  ? 'Ditolak oleh atasan'
+                  : ctrl.text.trim(),
+            ),
+            child: const Text('Tolak'),
+          ),
+        ],
       ),
+    );
+    if (reason == null) return;
+    HapticFeedback.lightImpact();
+    await ref.read(enterpriseRepoProvider).decideUnifiedApproval(
+          kind: kind,
+          id: id,
+          action: 'reject',
+          rejectionReason: reason,
+        );
+    ref.invalidate(unifiedApprovalsProvider);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final approvalsAsync = ref.watch(unifiedApprovalsProvider);
+    return Column(
+      children: [
+        SizedBox(
+          height: 48,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            children: _categories
+                .map(
+                  (c) => Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(c.$2),
+                      selected: _filter == c.$1,
+                      onSelected: (_) => setState(() => _filter = c.$1),
+                    ),
+                  ),
+                )
+                .toList(),
+          ),
+        ),
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: () => ref.refresh(unifiedApprovalsProvider.future),
+            child: approvalsAsync.when(
+              loading: () => const Center(child: CircularProgressIndicator()),
+              error: (err, _) =>
+                  Center(child: Text('Gagal memuat approval: $err')),
+              data: (allItems) {
+                final items = _filter == 'all'
+                    ? allItems
+                    : allItems.where((i) => i.kind == _filter).toList();
+                if (items.isEmpty) {
+                  return const Center(
+                    child: Text('Tidak ada pengajuan menunggu pada filter ini.'),
+                  );
+                }
+                return ListView.separated(
+                  padding: const EdgeInsets.all(16),
+                  itemCount: items.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 12),
+                  itemBuilder: (_, i) {
+                    final item = items[i];
+                    return Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(item.employeeName,
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 15)),
+                                Chip(
+                                  label: Text(
+                                    item.kind.replaceAll('_', ' ').toUpperCase(),
+                                    style: const TextStyle(fontSize: 10),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Text('${item.title} • ${item.subtitle}',
+                                style: const TextStyle(
+                                    color: AppColors.primary,
+                                    fontWeight: FontWeight.w600)),
+                            const SizedBox(height: 4),
+                            Text(item.reason,
+                                style: const TextStyle(fontSize: 13)),
+                            const SizedBox(height: 12),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: OutlinedButton(
+                                    onPressed: () =>
+                                        _promptReject(item.kind, item.id),
+                                    style: OutlinedButton.styleFrom(
+                                        foregroundColor: AppColors.danger),
+                                    child: const Text('Tolak'),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: ElevatedButton(
+                                    onPressed: () async {
+                                      HapticFeedback.mediumImpact();
+                                      await ref
+                                          .read(enterpriseRepoProvider)
+                                          .decideUnifiedApproval(
+                                            kind: item.kind,
+                                            id: item.id,
+                                            action: 'approve',
+                                          );
+                                      ref.invalidate(unifiedApprovalsProvider);
+                                    },
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: AppColors.success,
+                                      minimumSize: const Size.fromHeight(42),
+                                    ),
+                                    child: const Text('Setujui'),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

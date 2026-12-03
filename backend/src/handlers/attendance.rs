@@ -10,11 +10,17 @@ use crate::{
     error::{AppError, AppResult},
     middleware::auth::AuthUser,
     models::{
-        enterprise::{OfflineSyncRequest, OfflineSyncResponse, OfflineSyncResultItem},
+        enterprise::{
+            AttendanceCorrectionDto, CreateAttendanceCorrectionRequest, OfflineSyncRequest,
+            OfflineSyncResponse, OfflineSyncResultItem,
+        },
         AttendanceHistoryResponse, AttendanceRecordDto, AttendanceSummaryDto, OfficeLocationDto,
         TodayAttendanceResponse, ValidateLocationRequest, ValidateLocationResponse, WorkShiftDto,
     },
-    services::{geo::find_nearest_office, storage::save_local_file},
+    services::{
+        geo::find_nearest_office,
+        storage::{save_local_file, validate_upload_magic_bytes},
+    },
     state::AppState,
 };
 
@@ -177,7 +183,6 @@ struct ParsedAttendancePayload {
     notes: Option<String>,
     face_metadata: serde_json::Value,
     selfie_bytes: Vec<u8>,
-    selfie_content_type: String,
 }
 
 async fn parse_attendance_multipart(mut multipart: Multipart) -> AppResult<ParsedAttendancePayload> {
@@ -196,7 +201,6 @@ async fn parse_attendance_multipart(mut multipart: Multipart) -> AppResult<Parse
     let mut notes: Option<String> = None;
     let mut face_metadata: serde_json::Value = serde_json::json!({});
     let mut selfie_bytes: Option<Vec<u8>> = None;
-    let mut selfie_content_type = "image/jpeg".to_string();
 
     while let Some(field) = multipart
         .next_field()
@@ -255,9 +259,6 @@ async fn parse_attendance_multipart(mut multipart: Multipart) -> AppResult<Parse
                 }
             }
             "selfie" => {
-                if let Some(ct) = field.content_type() {
-                    selfie_content_type = ct.to_string();
-                }
                 let data = field
                     .bytes()
                     .await
@@ -295,14 +296,30 @@ async fn parse_attendance_multipart(mut multipart: Multipart) -> AppResult<Parse
         notes,
         face_metadata,
         selfie_bytes,
-        selfie_content_type,
     })
 }
 
 async fn validate_attendance_security(
     state: &AppState,
+    employee_id: &str,
     payload: &ParsedAttendancePayload,
 ) -> AppResult<(OfficeLocationDto, f64)> {
+    // Verify bound physical device ID if set
+    let bound_device: Option<Option<String>> =
+        sqlx::query_scalar("SELECT bound_device_id FROM employees WHERE id = ?")
+            .bind(employee_id)
+            .fetch_optional(&state.db)
+            .await?;
+    if let Some(Some(expected_dev)) = bound_device {
+        if let Some(ref actual_dev) = payload.device_id {
+            if actual_dev != &expected_dev {
+                return Err(AppError::Forbidden(
+                    "Perangkat tidak sesuai dengan Device Binding akun Anda. Hubungi HRD.".into(),
+                ));
+            }
+        }
+    }
+
     if payload.is_mock_location {
         return Err(AppError::unprocessable(
             "MOCK_LOCATION_DETECTED",
@@ -378,7 +395,9 @@ pub async fn clock_in(
     multipart: Multipart,
 ) -> AppResult<Json<AttendanceRecordDto>> {
     let payload = parse_attendance_multipart(multipart).await?;
-    let (office, distance_meters) = validate_attendance_security(&state, &payload).await?;
+    let ext = validate_upload_magic_bytes(&payload.selfie_bytes, false)?;
+    let (office, distance_meters) =
+        validate_attendance_security(&state, &auth.id, &payload).await?;
 
     let now_local = jakarta_now();
     let today = now_local.date_naive().format("%Y-%m-%d").to_string();
@@ -401,7 +420,6 @@ pub async fn clock_in(
         .unwrap_or_else(|_| NaiveTime::from_hms_opt(9, 0, 0).unwrap());
     let status = compute_clock_in_status(now_local.time(), shift_start, shift.late_tolerance_minutes);
 
-    let ext = if payload.selfie_content_type.contains("png") { "png" } else { "jpg" };
     let key = format!("attendance/{}/{}_in_{}.{}", auth.id, today, Uuid::new_v4(), ext);
     let selfie_url = save_local_file(&state.config, &key, payload.selfie_bytes).await?;
 
@@ -470,7 +488,9 @@ pub async fn clock_out(
     multipart: Multipart,
 ) -> AppResult<Json<AttendanceRecordDto>> {
     let payload = parse_attendance_multipart(multipart).await?;
-    let (_office, distance_meters) = validate_attendance_security(&state, &payload).await?;
+    let ext = validate_upload_magic_bytes(&payload.selfie_bytes, false)?;
+    let (_office, distance_meters) =
+        validate_attendance_security(&state, &auth.id, &payload).await?;
 
     let today = jakarta_now().date_naive().format("%Y-%m-%d").to_string();
     let now_utc = Utc::now();
@@ -483,7 +503,6 @@ pub async fn clock_out(
         return Err(AppError::Conflict("Anda sudah melakukan Clock Out hari ini".into()));
     }
 
-    let ext = if payload.selfie_content_type.contains("png") { "png" } else { "jpg" };
     let key = format!("attendance/{}/{}_out_{}.{}", auth.id, today, Uuid::new_v4(), ext);
     let selfie_url = save_local_file(&state.config, &key, payload.selfie_bytes).await?;
 
@@ -743,6 +762,91 @@ pub async fn sync_offline(
         synced_count,
         results,
     }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/attendance/corrections",
+    tag = "Attendance",
+    request_body = CreateAttendanceCorrectionRequest,
+    responses((status = 200, description = "Attendance correction submitted", body = AttendanceCorrectionDto))
+)]
+pub async fn create_correction(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(payload): Json<CreateAttendanceCorrectionRequest>,
+) -> AppResult<Json<AttendanceCorrectionDto>> {
+    if payload.work_date.trim().len() != 10 {
+        return Err(AppError::BadRequest("work_date wajib format YYYY-MM-DD".into()));
+    }
+    if payload.requested_clock_in.is_none() && payload.requested_clock_out.is_none() {
+        return Err(AppError::BadRequest(
+            "Isi minimal salah satu jam koreksi (Clock In atau Clock Out)".into(),
+        ));
+    }
+    if payload.reason.trim().len() < 5 {
+        return Err(AppError::BadRequest("Alasan koreksi minimal 5 karakter".into()));
+    }
+
+    let id = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"
+        INSERT INTO attendance_corrections (id, employee_id, work_date, requested_clock_in, requested_clock_out, reason)
+        VALUES (?, ?, ?, ?, ?, ?)
+        "#,
+    )
+    .bind(&id)
+    .bind(&auth.id)
+    .bind(payload.work_date.trim())
+    .bind(payload.requested_clock_in.as_deref())
+    .bind(payload.requested_clock_out.as_deref())
+    .bind(payload.reason.trim())
+    .execute(&state.db)
+    .await?;
+
+    let dto: AttendanceCorrectionDto = sqlx::query_as(
+        r#"
+        SELECT c.id, c.employee_id, e.full_name AS employee_name, c.work_date,
+               c.requested_clock_in, c.requested_clock_out, c.reason, c.status,
+               c.rejection_reason, c.created_at
+        FROM attendance_corrections c
+        JOIN employees e ON e.id = c.employee_id
+        WHERE c.id = ?
+        "#,
+    )
+    .bind(&id)
+    .fetch_one(&state.db)
+    .await?;
+
+    Ok(Json(dto))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/attendance/corrections/my",
+    tag = "Attendance",
+    responses((status = 200, description = "My attendance correction requests", body = Vec<AttendanceCorrectionDto>))
+)]
+pub async fn list_my_corrections(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> AppResult<Json<Vec<AttendanceCorrectionDto>>> {
+    let items: Vec<AttendanceCorrectionDto> = sqlx::query_as(
+        r#"
+        SELECT c.id, c.employee_id, e.full_name AS employee_name, c.work_date,
+               c.requested_clock_in, c.requested_clock_out, c.reason, c.status,
+               c.rejection_reason, c.created_at
+        FROM attendance_corrections c
+        JOIN employees e ON e.id = c.employee_id
+        WHERE c.employee_id = ?
+        ORDER BY c.created_at DESC
+        "#,
+    )
+    .bind(&auth.id)
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok(Json(items))
 }
 
 async fn fetch_attendance_by_date(

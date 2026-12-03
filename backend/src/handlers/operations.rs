@@ -10,7 +10,7 @@ use crate::{
     models::enterprise::{
         AnnouncementDto, ClientVisitDto, KpiTargetDto, UpdateKpiProgressRequest,
     },
-    services::storage::save_local_file,
+    services::storage::{save_local_file, validate_upload_magic_bytes},
     state::AppState,
 };
 
@@ -79,7 +79,8 @@ pub async fn create_client_visit(
     }
 
     let photo_url = if let Some(bytes) = photo {
-        let key = format!("visits/{}/{}.jpg", auth.id, Uuid::new_v4());
+        let ext = validate_upload_magic_bytes(&bytes, false)?;
+        let key = format!("visits/{}/{}.{}", auth.id, Uuid::new_v4(), ext);
         Some(save_local_file(&state.config, &key, bytes).await?)
     } else {
         None

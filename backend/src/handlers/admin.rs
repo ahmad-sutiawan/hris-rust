@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::{
     error::{AppError, AppResult},
     middleware::auth::{hash_password, AuthUser},
-    models::{OfficeLocationDto, WorkShiftDto},
+    models::{enterprise::PayslipDto, OfficeLocationDto, WorkShiftDto},
     state::AppState,
 };
 
@@ -44,6 +44,39 @@ pub struct AdminOverviewResponse {
     pub on_leave_today: i64,
     pub pending_approvals: i64,
     pub total_offices: i64,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct AdminEmployeeDto {
+    pub id: String,
+    pub employee_code: String,
+    pub email: String,
+    pub role: String,
+    pub full_name: String,
+    pub phone: Option<String>,
+    pub job_title: String,
+    pub department_id: String,
+    pub department_name: String,
+    pub office_location_id: String,
+    pub office_name: String,
+    pub shift_id: String,
+    pub shift_name: String,
+    pub employment_status: String,
+    pub join_date: String,
+    pub bound_device_name: Option<String>,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateEmployeeAdminRequest {
+    pub full_name: String,
+    pub job_title: String,
+    pub role: String,
+    pub department_id: String,
+    pub office_location_id: String,
+    pub shift_id: String,
+    pub employment_status: String,
+    pub phone: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -161,7 +194,8 @@ pub async fn get_overview(
             (SELECT COUNT(*) FROM overtime_requests WHERE status = 'pending') +
             (SELECT COUNT(*) FROM reimbursement_claims WHERE status = 'pending') +
             (SELECT COUNT(*) FROM employee_loans WHERE status = 'pending') +
-            (SELECT COUNT(*) FROM shift_swap_requests WHERE status = 'pending')
+            (SELECT COUNT(*) FROM shift_swap_requests WHERE status = 'pending') +
+            (SELECT COUNT(*) FROM attendance_corrections WHERE status = 'pending')
         "#,
     )
     .fetch_one(&state.db)
@@ -222,6 +256,7 @@ pub async fn create_employee(
         return Err(AppError::BadRequest("Password minimal 8 karakter".into()));
     }
     let pw_hash = hash_password(&payload.password)?;
+    let default_pin_hash = hash_password("123456")?;
     let new_id = Uuid::new_v4().to_string();
 
     sqlx::query(
@@ -229,8 +264,8 @@ pub async fn create_employee(
         INSERT INTO employees (
             id, employee_code, email, password_hash, role, full_name, phone,
             job_title, department_id, office_location_id, shift_id,
-            employment_status, join_date
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            employment_status, join_date, payslip_pin
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         "#,
     )
     .bind(&new_id)
@@ -246,6 +281,7 @@ pub async fn create_employee(
     .bind(payload.shift_id.trim())
     .bind(payload.employment_status.trim())
     .bind(payload.join_date.trim())
+    .bind(&default_pin_hash)
     .execute(&state.db)
     .await
     .map_err(|e| AppError::Conflict(format!("Gagal menambah karyawan (Email/NIK duplikat?): {e}")))?;
@@ -274,6 +310,129 @@ pub async fn create_employee(
         "id": new_id,
         "message": "Karyawan berhasil ditambahkan"
     })))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/admin/employees",
+    tag = "HR Admin",
+    responses((status = 200, description = "All employees including inactive", body = Vec<AdminEmployeeDto>))
+)]
+pub async fn list_all_employees(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> AppResult<Json<Vec<AdminEmployeeDto>>> {
+    if !auth.is_manager_or_hr() {
+        return Err(AppError::Forbidden("Akses ditolak".into()));
+    }
+    let items: Vec<AdminEmployeeDto> = sqlx::query_as(
+        r#"
+        SELECT
+            e.id, e.employee_code, e.email, e.role, e.full_name, e.phone,
+            e.job_title, e.department_id, d.name AS department_name,
+            e.office_location_id, o.name AS office_name,
+            e.shift_id, ws.name AS shift_name,
+            e.employment_status, e.join_date, e.bound_device_name, e.is_active
+        FROM employees e
+        JOIN departments d ON d.id = e.department_id
+        JOIN office_locations o ON o.id = e.office_location_id
+        JOIN work_shifts ws ON ws.id = e.shift_id
+        ORDER BY e.is_active DESC, e.full_name ASC
+        "#,
+    )
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(items))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/admin/employees/{id}",
+    tag = "HR Admin",
+    request_body = UpdateEmployeeAdminRequest,
+    responses((status = 200, description = "Employee updated"))
+)]
+pub async fn update_employee_admin(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(payload): Json<UpdateEmployeeAdminRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    require_hr_admin(&auth)?;
+    sqlx::query(
+        r#"
+        UPDATE employees
+        SET full_name = ?, job_title = ?, role = ?, department_id = ?,
+            office_location_id = ?, shift_id = ?, employment_status = ?,
+            phone = ?, updated_at = datetime('now')
+        WHERE id = ?
+        "#,
+    )
+    .bind(payload.full_name.trim())
+    .bind(payload.job_title.trim())
+    .bind(payload.role.trim())
+    .bind(payload.department_id.trim())
+    .bind(payload.office_location_id.trim())
+    .bind(payload.shift_id.trim())
+    .bind(payload.employment_status.trim())
+    .bind(payload.phone.as_deref())
+    .bind(&id)
+    .execute(&state.db)
+    .await?;
+    Ok(Json(serde_json::json!({ "id": id, "message": "Data karyawan diperbarui" })))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/admin/payslips",
+    tag = "HR Admin",
+    responses((status = 200, description = "All generated payslips for period", body = Vec<PayslipDto>))
+)]
+pub async fn list_admin_payslips(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(query): Query<ReportMonthQuery>,
+) -> AppResult<Json<Vec<PayslipDto>>> {
+    require_hr_admin(&auth)?;
+    let month = query.month.as_deref().filter(|s| !s.is_empty());
+    let items: Vec<PayslipDto> = sqlx::query_as(
+        r#"
+        SELECT p.id, p.employee_id, e.full_name AS employee_name, e.employee_code,
+               e.job_title, d.name AS department_name, p.period_month,
+               p.basic_salary, p.allowances, p.overtime_pay,
+               p.pph21_tax, p.bpjs_kesehatan, p.bpjs_ketenagakerjaan,
+               p.loan_deduction, p.net_salary, p.status, p.published_at
+        FROM payslips p
+        JOIN employees e ON e.id = p.employee_id
+        JOIN departments d ON d.id = e.department_id
+        WHERE (? IS NULL OR p.period_month = ?)
+        ORDER BY p.period_month DESC, e.full_name ASC
+        "#,
+    )
+    .bind(month)
+    .bind(month)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(items))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/admin/announcements/{id}",
+    tag = "HR Admin",
+    responses((status = 200, description = "Announcement deleted"))
+)]
+pub async fn delete_announcement(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    require_hr_admin(&auth)?;
+    sqlx::query("DELETE FROM announcements WHERE id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+    Ok(Json(serde_json::json!({ "id": id, "message": "Pengumuman dihapus" })))
 }
 
 #[utoipa::path(

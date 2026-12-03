@@ -7,13 +7,22 @@ use uuid::Uuid;
 
 use crate::{
     error::{AppError, AppResult},
-    middleware::auth::AuthUser,
+    middleware::auth::{hash_password, verify_password, AuthUser},
     models::enterprise::{
-        CreateLoanRequest, EmployeeLoanDto, PayslipDto, ReimbursementDto, VerifyPinRequest,
+        ChangePinRequest, CreateLoanRequest, EmployeeLoanDto, PayslipDto, ReimbursementDto,
+        VerifyPinRequest,
     },
-    services::storage::save_local_file,
+    services::storage::{save_local_file, validate_upload_magic_bytes},
     state::AppState,
 };
+
+fn check_pin_value(input_pin: &str, stored_pin: &str) -> bool {
+    if stored_pin.starts_with("$argon2") {
+        verify_password(input_pin, stored_pin)
+    } else {
+        input_pin == stored_pin
+    }
+}
 
 #[utoipa::path(
     post,
@@ -27,18 +36,69 @@ pub async fn verify_payslip_pin(
     State(state): State<AppState>,
     Json(payload): Json<VerifyPinRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let pin: String = sqlx::query_scalar("SELECT payslip_pin FROM employees WHERE id = ?")
-        .bind(&auth.id)
-        .fetch_one(&state.db)
-        .await?;
+    let rate_key = format!("pin:{}", auth.id);
+    if !state.auth_limiter.check(&rate_key) {
+        return Err(AppError::Unprocessable {
+            code: "RATE_LIMIT_EXCEEDED".into(),
+            message: "Terlalu banyak percobaan PIN. Tunggu 1 menit lalu coba lagi.".into(),
+            details: None,
+        });
+    }
 
-    if payload.pin.trim() != pin {
+    let pin_stored: String =
+        sqlx::query_scalar("SELECT payslip_pin FROM employees WHERE id = ?")
+            .bind(&auth.id)
+            .fetch_one(&state.db)
+            .await?;
+
+    if !check_pin_value(payload.pin.trim(), &pin_stored) {
         return Err(AppError::Unauthorized(
             "PIN Slip Gaji salah (PIN demo: 123456)".into(),
         ));
     }
 
     Ok(Json(serde_json::json!({ "verified": true })))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/payroll/pin/change",
+    tag = "Payroll & Finance",
+    request_body = ChangePinRequest,
+    responses((status = 200, description = "Payslip PIN updated"))
+)]
+pub async fn change_payslip_pin(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(payload): Json<ChangePinRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    let new_pin = payload.new_pin.trim();
+    if new_pin.len() != 6 || !new_pin.chars().all(|c| c.is_ascii_digit()) {
+        return Err(AppError::BadRequest(
+            "PIN baru harus terdiri dari 6 digit angka".into(),
+        ));
+    }
+
+    let pin_stored: String =
+        sqlx::query_scalar("SELECT payslip_pin FROM employees WHERE id = ?")
+            .bind(&auth.id)
+            .fetch_one(&state.db)
+            .await?;
+
+    if !check_pin_value(payload.current_pin.trim(), &pin_stored) {
+        return Err(AppError::Unauthorized("PIN saat ini salah".into()));
+    }
+
+    let new_hash = hash_password(new_pin)?;
+    sqlx::query("UPDATE employees SET payslip_pin = ?, updated_at = datetime('now') WHERE id = ?")
+        .bind(&new_hash)
+        .bind(&auth.id)
+        .execute(&state.db)
+        .await?;
+
+    Ok(Json(serde_json::json!({
+        "message": "PIN Slip Gaji berhasil diperbarui"
+    })))
 }
 
 #[utoipa::path(
@@ -168,8 +228,8 @@ pub async fn submit_reimbursement(
         .format("%Y-%m-%d")
         .to_string();
 
-    let receipt_url = if let Some((bytes, fname)) = receipt {
-        let ext = fname.rsplit('.').next().unwrap_or("jpg");
+    let receipt_url = if let Some((bytes, _fname)) = receipt {
+        let ext = validate_upload_magic_bytes(&bytes, true)?;
         let key = format!("reimbursements/{}/{}.{}", auth.id, Uuid::new_v4(), ext);
         Some(save_local_file(&state.config, &key, bytes).await?)
     } else {

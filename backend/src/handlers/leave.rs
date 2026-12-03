@@ -10,7 +10,10 @@ use crate::{
     error::{AppError, AppResult},
     middleware::auth::AuthUser,
     models::{LeaveBalanceDto, LeaveDecisionRequest, LeaveRequestDto, LeaveTypeDto},
-    services::{leave::calculate_leave_days, storage::save_local_file},
+    services::{
+        leave::calculate_leave_days,
+        storage::{save_local_file, validate_upload_magic_bytes},
+    },
     state::AppState,
 };
 
@@ -199,8 +202,8 @@ pub async fn submit_leave(
         }
     }
 
-    let attachment_url = if let Some((bytes, filename)) = attachment_bytes {
-        let ext = filename.rsplit('.').next().unwrap_or("jpg");
+    let attachment_url = if let Some((bytes, _filename)) = attachment_bytes {
+        let ext = validate_upload_magic_bytes(&bytes, true)?;
         let key = format!("leaves/{}/{}.{}", auth.id, Uuid::new_v4(), ext);
         Some(save_local_file(&state.config, &key, bytes).await?)
     } else {

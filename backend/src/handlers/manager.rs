@@ -282,6 +282,44 @@ pub async fn list_unified_approvals(
         });
     }
 
+    // 6. Attendance Corrections
+    let corrections: Vec<(String, String, String, String, Option<String>, Option<String>, String, String, String)> =
+        sqlx::query_as(
+            r#"
+            SELECT c.id, e.full_name, e.employee_code, c.work_date,
+                   c.requested_clock_in, c.requested_clock_out, c.reason, c.status, c.created_at
+            FROM attendance_corrections c
+            JOIN employees e ON e.id = c.employee_id
+            WHERE c.status = 'pending' AND c.employee_id <> ?
+              AND (? = 'hr_admin' OR e.manager_id = ?)
+            "#,
+        )
+        .bind(&auth.id)
+        .bind(&auth.role)
+        .bind(&auth.id)
+        .fetch_all(&state.db)
+        .await?;
+
+    for (id, emp, code, wdate, cin, cout, reason, status, created_at) in corrections {
+        let sub = format!(
+            "{} (In: {} / Out: {})",
+            wdate,
+            cin.unwrap_or_else(|| "-".into()),
+            cout.unwrap_or_else(|| "-".into())
+        );
+        all_items.push(UnifiedApprovalItemDto {
+            id,
+            kind: "attendance_correction".into(),
+            employee_name: emp,
+            employee_code: code,
+            title: "Koreksi Absensi".into(),
+            subtitle: sub,
+            reason,
+            status,
+            created_at,
+        });
+    }
+
     all_items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
     Ok(Json(all_items))
 }
@@ -349,12 +387,82 @@ pub async fn decide_unified_approval(
         return Ok(Json(serde_json::json!({ "id": id, "kind": kind, "status": "approved" })));
     }
 
+    // If approving attendance_correction, upsert/update attendance_records
+    if kind == "attendance_correction" && action == "approve" {
+        let mut tx = state.db.begin().await?;
+        let row: Option<(String, String, Option<String>, Option<String>, String)> = sqlx::query_as(
+            "SELECT employee_id, work_date, requested_clock_in, requested_clock_out, reason FROM attendance_corrections WHERE id = ? AND status = 'pending'",
+        )
+        .bind(&id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        let (emp_id, wdate, req_in, req_out, reason) =
+            row.ok_or_else(|| AppError::NotFound("Pengajuan tidak ditemukan atau sudah diproses".into()))?;
+
+        let cin_iso = req_in.map(|hm| format!("{}T{}:00+07:00", wdate, hm));
+        let cout_iso = req_out.map(|hm| format!("{}T{}:00+07:00", wdate, hm));
+
+        let existing_att: Option<(String,)> = sqlx::query_as(
+            "SELECT id FROM attendance_records WHERE employee_id = ? AND work_date = ?",
+        )
+        .bind(&emp_id)
+        .bind(&wdate)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if let Some((att_id,)) = existing_att {
+            sqlx::query(
+                r#"
+                UPDATE attendance_records
+                SET clock_in_at = COALESCE(?, clock_in_at),
+                    clock_out_at = COALESCE(?, clock_out_at),
+                    notes = ?,
+                    updated_at = datetime('now')
+                WHERE id = ?
+                "#,
+            )
+            .bind(&cin_iso)
+            .bind(&cout_iso)
+            .bind(format!("Koreksi disetujui: {reason}"))
+            .bind(&att_id)
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            let new_att_id = uuid::Uuid::new_v4().to_string();
+            sqlx::query(
+                r#"
+                INSERT INTO attendance_records (id, employee_id, work_date, clock_in_at, clock_out_at, status, notes)
+                VALUES (?, ?, ?, ?, ?, 'on_time', ?)
+                "#,
+            )
+            .bind(&new_att_id)
+            .bind(&emp_id)
+            .bind(&wdate)
+            .bind(&cin_iso)
+            .bind(&cout_iso)
+            .bind(format!("Koreksi disetujui: {reason}"))
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        sqlx::query("UPDATE attendance_corrections SET status = 'approved', approver_id = ?, approved_at = datetime('now'), updated_at = datetime('now') WHERE id = ?")
+            .bind(&auth.id)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+
+        tx.commit().await?;
+        return Ok(Json(serde_json::json!({ "id": id, "kind": kind, "status": "approved" })));
+    }
+
     let table = match kind.as_str() {
         "leave" => "leave_requests",
         "overtime" => "overtime_requests",
         "reimbursement" => "reimbursement_claims",
         "loan" => "employee_loans",
         "shift_swap" => "shift_swap_requests",
+        "attendance_correction" => "attendance_corrections",
         _ => return Err(AppError::BadRequest("Jenis approval tidak valid".into())),
     };
 

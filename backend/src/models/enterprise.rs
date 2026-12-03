@@ -98,6 +98,34 @@ pub struct VerifyPinRequest {
     pub pin: String,
 }
 
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ChangePinRequest {
+    pub current_pin: String,
+    pub new_pin: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateAttendanceCorrectionRequest {
+    pub work_date: String,
+    pub requested_clock_in: Option<String>,
+    pub requested_clock_out: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct AttendanceCorrectionDto {
+    pub id: String,
+    pub employee_id: String,
+    pub employee_name: String,
+    pub work_date: String,
+    pub requested_clock_in: Option<String>,
+    pub requested_clock_out: Option<String>,
+    pub reason: String,
+    pub status: String,
+    pub rejection_reason: Option<String>,
+    pub created_at: String,
+}
+
 #[derive(Debug, Serialize, FromRow, ToSchema)]
 pub struct PayslipDto {
     pub id: String,

@@ -22,6 +22,64 @@ class ShiftScheduleDay {
       );
 }
 
+class ShiftSwapItem {
+  final String id;
+  final String requesterName;
+  final String targetEmployeeName;
+  final String scheduleDate;
+  final String reason;
+  final String status;
+
+  const ShiftSwapItem({
+    required this.id,
+    required this.requesterName,
+    required this.targetEmployeeName,
+    required this.scheduleDate,
+    required this.reason,
+    required this.status,
+  });
+
+  factory ShiftSwapItem.fromJson(Map<String, dynamic> json) => ShiftSwapItem(
+        id: json['id'] as String,
+        requesterName: json['requester_name'] as String,
+        targetEmployeeName: json['target_employee_name'] as String,
+        scheduleDate: json['schedule_date'] as String,
+        reason: json['reason'] as String,
+        status: json['status'] as String,
+      );
+}
+
+class AttendanceCorrectionItem {
+  final String id;
+  final String workDate;
+  final String? requestedClockIn;
+  final String? requestedClockOut;
+  final String reason;
+  final String status;
+  final String? rejectionReason;
+
+  const AttendanceCorrectionItem({
+    required this.id,
+    required this.workDate,
+    this.requestedClockIn,
+    this.requestedClockOut,
+    required this.reason,
+    required this.status,
+    this.rejectionReason,
+  });
+
+  factory AttendanceCorrectionItem.fromJson(Map<String, dynamic> json) =>
+      AttendanceCorrectionItem(
+        id: json['id'] as String,
+        workDate: json['work_date'] as String,
+        requestedClockIn: json['requested_clock_in'] as String?,
+        requestedClockOut: json['requested_clock_out'] as String?,
+        reason: json['reason'] as String,
+        status: json['status'] as String,
+        rejectionReason: json['rejection_reason'] as String?,
+      );
+}
+
 class OvertimeItem {
   final String id;
   final String workDate;

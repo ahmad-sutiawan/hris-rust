@@ -6,11 +6,12 @@ mod models;
 mod services;
 mod state;
 
-use std::{net::SocketAddr, path::Path, str::FromStr, sync::Arc};
+use std::{net::SocketAddr, path::Path, str::FromStr, sync::Arc, time::Duration};
 
 use axum::{
     extract::DefaultBodyLimit,
-    routing::{get, post, put},
+    middleware as axum_mw,
+    routing::{delete, get, post, put},
     Router,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
@@ -26,6 +27,7 @@ use utoipa_swagger_ui::SwaggerUi;
 
 use crate::{
     config::AppConfig,
+    middleware::security::{security_headers_middleware, RateLimiter},
     services::seed::ensure_demo_passwords,
     state::AppState,
 };
@@ -49,6 +51,8 @@ use crate::{
         handlers::attendance::clock_out,
         handlers::attendance::get_history,
         handlers::attendance::sync_offline,
+        handlers::attendance::create_correction,
+        handlers::attendance::list_my_corrections,
         handlers::leave::list_leave_types,
         handlers::leave::get_my_balances,
         handlers::leave::submit_leave,
@@ -69,6 +73,7 @@ use crate::{
         handlers::time::create_overtime,
         handlers::time::list_my_overtime,
         handlers::finance::verify_payslip_pin,
+        handlers::finance::change_payslip_pin,
         handlers::finance::list_my_payslips,
         handlers::finance::get_payslip_detail,
         handlers::finance::submit_reimbursement,
@@ -86,14 +91,18 @@ use crate::{
         handlers::manager::reset_employee_device,
         handlers::admin::get_overview,
         handlers::admin::list_shifts,
+        handlers::admin::list_all_employees,
         handlers::admin::create_employee,
+        handlers::admin::update_employee_admin,
         handlers::admin::update_employee_status,
         handlers::admin::create_office,
         handlers::admin::update_office,
         handlers::admin::get_attendance_report,
         handlers::admin::export_attendance_csv,
+        handlers::admin::list_admin_payslips,
         handlers::admin::generate_monthly_payslips,
         handlers::admin::create_announcement,
+        handlers::admin::delete_announcement,
     ),
     components(schemas(
         error::ErrorBody,
@@ -131,6 +140,9 @@ use crate::{
         models::enterprise::CreateOvertimeRequest,
         models::enterprise::OvertimeRequestDto,
         models::enterprise::VerifyPinRequest,
+        models::enterprise::ChangePinRequest,
+        models::enterprise::CreateAttendanceCorrectionRequest,
+        models::enterprise::AttendanceCorrectionDto,
         models::enterprise::PayslipDto,
         models::enterprise::ReimbursementDto,
         models::enterprise::CreateLoanRequest,
@@ -143,7 +155,9 @@ use crate::{
         models::enterprise::TeamMemberLiveStatusDto,
         models::enterprise::TeamMonitoringResponse,
         handlers::admin::AdminOverviewResponse,
+        handlers::admin::AdminEmployeeDto,
         handlers::admin::CreateEmployeeRequest,
+        handlers::admin::UpdateEmployeeAdminRequest,
         handlers::admin::ToggleEmployeeStatusRequest,
         handlers::admin::UpsertOfficeRequest,
         handlers::admin::AdminAttendanceReportRow,
@@ -194,6 +208,7 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState {
         db,
         config: config.clone(),
+        auth_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(60))),
     };
 
     let app = Router::new()
@@ -215,6 +230,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/attendance/clock-out", post(handlers::attendance::clock_out))
         .route("/api/v1/attendance/history", get(handlers::attendance::get_history))
         .route("/api/v1/attendance/sync-offline", post(handlers::attendance::sync_offline))
+        .route("/api/v1/attendance/corrections", post(handlers::attendance::create_correction))
+        .route("/api/v1/attendance/corrections/my", get(handlers::attendance::list_my_corrections))
         // Leave
         .route("/api/v1/leaves/types", get(handlers::leave::list_leave_types))
         .route("/api/v1/leaves/balances", get(handlers::leave::get_my_balances))
@@ -240,6 +257,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/time/overtime/my", get(handlers::time::list_my_overtime))
         // Payroll, Reimbursements & Loans
         .route("/api/v1/payroll/pin/verify", post(handlers::finance::verify_payslip_pin))
+        .route("/api/v1/payroll/pin/change", post(handlers::finance::change_payslip_pin))
         .route("/api/v1/payroll/payslips", get(handlers::finance::list_my_payslips))
         .route("/api/v1/payroll/payslips/{id}", get(handlers::finance::get_payslip_detail))
         .route("/api/v1/finance/reimbursements", post(handlers::finance::submit_reimbursement))
@@ -263,14 +281,19 @@ async fn main() -> anyhow::Result<()> {
         // HR Admin Panel APIs
         .route("/api/v1/admin/overview", get(handlers::admin::get_overview))
         .route("/api/v1/admin/shifts", get(handlers::admin::list_shifts))
+        .route("/api/v1/admin/employees", get(handlers::admin::list_all_employees))
         .route("/api/v1/admin/employees", post(handlers::admin::create_employee))
+        .route("/api/v1/admin/employees/{id}", put(handlers::admin::update_employee_admin))
         .route("/api/v1/admin/employees/{id}/status", put(handlers::admin::update_employee_status))
         .route("/api/v1/admin/offices", post(handlers::admin::create_office))
         .route("/api/v1/admin/offices/{id}", put(handlers::admin::update_office))
         .route("/api/v1/admin/attendance-report", get(handlers::admin::get_attendance_report))
         .route("/api/v1/admin/attendance-report/csv", get(handlers::admin::export_attendance_csv))
+        .route("/api/v1/admin/payslips", get(handlers::admin::list_admin_payslips))
         .route("/api/v1/admin/payslips/generate", post(handlers::admin::generate_monthly_payslips))
         .route("/api/v1/admin/announcements", post(handlers::admin::create_announcement))
+        .route("/api/v1/admin/announcements/{id}", delete(handlers::admin::delete_announcement))
+        .layer(axum_mw::from_fn(security_headers_middleware))
         .layer(DefaultBodyLimit::max(12 * 1024 * 1024))
         .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())

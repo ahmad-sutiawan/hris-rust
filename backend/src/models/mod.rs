@@ -261,6 +261,7 @@ pub struct PersonalProfileDto {
     pub address: Option<String>,
     pub emergency_contact_name: Option<String>,
     pub emergency_contact_phone: Option<String>,
+    pub bound_device_name: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]

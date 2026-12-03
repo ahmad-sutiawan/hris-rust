@@ -21,6 +21,7 @@ class PersonalProfile {
   final String? address;
   final String? emergencyContactName;
   final String? emergencyContactPhone;
+  final String? boundDeviceName;
 
   const PersonalProfile({
     required this.id,
@@ -45,6 +46,7 @@ class PersonalProfile {
     this.address,
     this.emergencyContactName,
     this.emergencyContactPhone,
+    this.boundDeviceName,
   });
 
   factory PersonalProfile.fromJson(Map<String, dynamic> json) {
@@ -71,6 +73,7 @@ class PersonalProfile {
       address: json['address'] as String?,
       emergencyContactName: json['emergency_contact_name'] as String?,
       emergencyContactPhone: json['emergency_contact_phone'] as String?,
+      boundDeviceName: json['bound_device_name'] as String?,
     );
   }
 }

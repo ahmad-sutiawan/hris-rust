@@ -43,6 +43,16 @@ pub async fn login(
         ));
     }
 
+    // Brute-force protection per identifier
+    let rate_key = format!("login:{}", identifier.to_lowercase());
+    if !state.auth_limiter.check(&rate_key) {
+        return Err(AppError::Unprocessable {
+            code: "RATE_LIMIT_EXCEEDED".into(),
+            message: "Terlalu banyak percobaan login. Tunggu 1 menit lalu coba lagi.".into(),
+            details: None,
+        });
+    }
+
     let user: Option<LoginUserRow> = sqlx::query_as(
         r#"
         SELECT
@@ -113,15 +123,32 @@ pub async fn refresh_token(
         return Err(AppError::Unauthorized("Token bukan refresh token".into()));
     }
 
-    let stored: Option<(String,)> =
-        sqlx::query_as("SELECT employee_id FROM refresh_tokens WHERE jti = ?")
+    // Purge expired tokens & verify token exists + has not expired
+    let now_iso = Utc::now().to_rfc3339();
+    let _ = sqlx::query("DELETE FROM refresh_tokens WHERE expires_at <= ?")
+        .bind(&now_iso)
+        .execute(&state.db)
+        .await;
+
+    let stored: Option<(String, String)> =
+        sqlx::query_as("SELECT employee_id, expires_at FROM refresh_tokens WHERE jti = ?")
             .bind(&claims.jti)
             .fetch_optional(&state.db)
             .await?;
 
-    if stored.map(|r| r.0).as_deref() != Some(claims.sub.as_str()) {
+    let Some((emp_id, expires_at)) = stored else {
         return Err(AppError::Unauthorized(
             "Refresh token sudah dicabut atau kedaluwarsa".into(),
+        ));
+    };
+
+    if emp_id != claims.sub || expires_at <= now_iso {
+        let _ = sqlx::query("DELETE FROM refresh_tokens WHERE jti = ?")
+            .bind(&claims.jti)
+            .execute(&state.db)
+            .await;
+        return Err(AppError::Unauthorized(
+            "Refresh token tidak valid atau kedaluwarsa".into(),
         ));
     }
 

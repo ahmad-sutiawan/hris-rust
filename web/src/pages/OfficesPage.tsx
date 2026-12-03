@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { MapPin, Plus, X } from 'lucide-react';
+import { ExternalLink, LocateFixed, MapPin, Plus, X } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 
 interface Office {
@@ -16,6 +16,7 @@ export function OfficesPage({ isHrAdmin }: { isHrAdmin: boolean }) {
   const [offices, setOffices] = useState<Office[]>([]);
   const [showModal, setShowModal] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [locating, setLocating] = useState(false);
   const [form, setForm] = useState({
     name: '',
     address: '',
@@ -45,6 +46,29 @@ export function OfficesPage({ isHrAdmin }: { isHrAdmin: boolean }) {
       location_type: 'branch',
     });
     setShowModal(true);
+  }
+
+  function fillBrowserGps() {
+    if (!navigator.geolocation) {
+      alert('Browser tidak mendukung Geolocation.');
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setForm((prev) => ({
+          ...prev,
+          latitude: pos.coords.latitude.toFixed(6),
+          longitude: pos.coords.longitude.toFixed(6),
+        }));
+        setLocating(false);
+      },
+      (err) => {
+        alert(`Gagal mengambil lokasi browser: ${err.message}`);
+        setLocating(false);
+      },
+      { enableHighAccuracy: true },
+    );
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -87,6 +111,14 @@ export function OfficesPage({ isHrAdmin }: { isHrAdmin: boolean }) {
           <button
             onClick={() => {
               setEditingId(null);
+              setForm({
+                name: '',
+                address: '',
+                latitude: '-6.225014',
+                longitude: '106.809570',
+                radius_meters: '150',
+                location_type: 'branch',
+              });
               setShowModal(true);
             }}
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold"
@@ -114,9 +146,19 @@ export function OfficesPage({ isHrAdmin }: { isHrAdmin: boolean }) {
                 </span>
               </div>
               <p className="text-xs text-slate-500 mt-2">{o.address}</p>
-              <p className="text-xs font-mono text-slate-400 mt-3">
-                Lat: {o.latitude.toFixed(6)}, Lng: {o.longitude.toFixed(6)}
-              </p>
+              <div className="flex items-center justify-between mt-3">
+                <p className="text-xs font-mono text-slate-400">
+                  {o.latitude.toFixed(5)}, {o.longitude.toFixed(5)}
+                </p>
+                <a
+                  href={`https://www.google.com/maps?q=${o.latitude},${o.longitude}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-xs text-indigo-600 hover:underline font-semibold"
+                >
+                  Peta <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
             </div>
             {isHrAdmin && (
               <button
@@ -156,6 +198,24 @@ export function OfficesPage({ isHrAdmin }: { isHrAdmin: boolean }) {
                 onChange={(e) => setForm({ ...form, address: e.target.value })}
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent"
               />
+              <select
+                value={form.location_type}
+                onChange={(e) => setForm({ ...form, location_type: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800"
+              >
+                <option value="hq">Headquarters (Kantor Pusat)</option>
+                <option value="branch">Branch (Kantor Cabang)</option>
+                <option value="project_site">Project Site (Area Proyek)</option>
+              </select>
+              <button
+                type="button"
+                onClick={fillBrowserGps}
+                disabled={locating}
+                className="w-full py-2 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 font-semibold text-xs inline-flex items-center justify-center gap-1.5 hover:bg-teal-100"
+              >
+                <LocateFixed className="w-4 h-4" />
+                {locating ? 'Mengambil GPS...' : 'Gunakan Titik Lokasi Saya Saat Ini'}
+              </button>
               <div className="grid grid-cols-2 gap-3">
                 <input
                   placeholder="Latitude"
@@ -172,15 +232,18 @@ export function OfficesPage({ isHrAdmin }: { isHrAdmin: boolean }) {
                   className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent"
                 />
               </div>
-              <input
-                type="number"
-                min={20}
-                placeholder="Radius (meter)"
-                required
-                value={form.radius_meters}
-                onChange={(e) => setForm({ ...form, radius_meters: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent"
-              />
+              <div>
+                <label className="block text-xs text-slate-500 mb-1">Radius Toleransi (meter)</label>
+                <input
+                  type="number"
+                  min={20}
+                  max={5000}
+                  required
+                  value={form.radius_meters}
+                  onChange={(e) => setForm({ ...form, radius_meters: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent"
+                />
+              </div>
               <button
                 type="submit"
                 className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold"

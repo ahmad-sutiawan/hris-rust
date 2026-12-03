@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../enterprise/providers/enterprise_provider.dart';
 import '../models/profile_models.dart';
 import '../providers/profile_provider.dart';
 
@@ -192,6 +193,73 @@ class ProfileScreen extends ConsumerWidget {
     );
   }
 
+  Future<void> _showChangePinDialog(BuildContext context, WidgetRef ref) async {
+    final currCtrl = TextEditingController();
+    final newCtrl = TextEditingController();
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Ganti PIN Slip Gaji'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: currCtrl,
+              obscureText: true,
+              keyboardType: TextInputType.number,
+              maxLength: 6,
+              decoration: const InputDecoration(labelText: 'PIN Saat Ini (6 digit)'),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: newCtrl,
+              obscureText: true,
+              keyboardType: TextInputType.number,
+              maxLength: 6,
+              decoration: const InputDecoration(labelText: 'PIN Baru (6 digit)'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              try {
+                await ref.read(enterpriseRepoProvider).changePayslipPin(
+                      currentPin: currCtrl.text,
+                      newPin: newCtrl.text,
+                    );
+                if (ctx.mounted) Navigator.of(ctx).pop();
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      backgroundColor: AppColors.success,
+                      content: Text('PIN Slip Gaji berhasil diubah'),
+                    ),
+                  );
+                }
+              } catch (e) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      backgroundColor: AppColors.danger,
+                      content: Text('$e'),
+                    ),
+                  );
+                }
+              }
+            },
+            child: const Text('Simpan'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final profileAsync = ref.watch(personalProfileProvider);
@@ -300,7 +368,7 @@ class ProfileScreen extends ConsumerWidget {
                 ),
               ]),
               const SizedBox(height: 14),
-              _sectionCard('Data Kepegawaian', [
+              _sectionCard('Data Kepegawaian & Keamanan', [
                 _row('NIK Karyawan', p.employeeCode),
                 _row('Departemen', p.departmentName),
                 _row('Lokasi Kantor', p.officeName),
@@ -308,11 +376,19 @@ class ProfileScreen extends ConsumerWidget {
                 _row('Atasan Langsung', p.managerName ?? '-'),
                 _row('Status Kerja', p.employmentStatus.toUpperCase()),
                 _row('Tanggal Bergabung', p.joinDate),
+                _row('Perangkat Terikat', p.boundDeviceName ?? 'Aktif di perangkat ini'),
               ]),
               const SizedBox(height: 14),
               Card(
                 child: Column(
                   children: [
+                    ListTile(
+                      leading: const Icon(Icons.pin_rounded, color: AppColors.secondary),
+                      title: const Text('Ganti PIN Slip Gaji'),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () => _showChangePinDialog(context, ref),
+                    ),
+                    const Divider(height: 1),
                     ListTile(
                       leading: const Icon(Icons.lock_reset_rounded,
                           color: AppColors.primary),
